@@ -1,0 +1,92 @@
+= POST-O0 baseline record: accepted tuple and ordinary SQL baseline
+:toc:
+
+Card POST-O0 on branch `sql/POST-O0` over `sql/integration`. The
+runnable evidence is `run_probe.sh`; the goldens it compares against
+live in `baseline/`. File boundaries and parallel-card seams are in
+`SEAMS.adoc`; probe layout and run instructions are in `README.adoc`.
+
+== Accepted tuple
+
+[cols="1,2,2",options="header"]
+|===
+|Component |Pinned revision |Verified how
+|blaise-sql core |`sql/integration` `fff0338` (`sql/Z2-followup`) |`git rev-parse` in the source worktree; every remote gate ran from an rsync of this tree
+|blaise-sql-pgsql driver |`sql/integration` `4455933` (parent `02fd4d4`) |`git rev-parse` + `git log` in the driver checkout; parents are Z3 `3ab1cab` + Z3-BENCH `4a649d7`
+|Blaise compiler |`v0.17.0-SNAPSHOT`, branch-built, `~/blaise` on `concurrency` at `de10e428` |`$BLAISE --version` in the probe log; binary `~/blaise/compiler/target/blaise`
+|PasBuild |`1.11.1` (`/home/lscoughlin/conc/tools/pasbuild`) |`$PB --version` in the probe log
+|PostgreSQL (live lane) |`18` docker image, cached on the builder |recorded from the Z3-BENCH merge evidence; POST-O0 runs no live lane itself (fake-driver consumers only)
+|===
+
+Driver live-gate numbers are taken from the accepted driver merge,
+not re-run here: `run_tests.sh` DSN vs `z3pg` all-PASS and
+`run_bench.sh` PASS (`batch_ms=38 scalar_ms=631`, observer
+`600/179700/2000|2599`) on the same tuple. POST-O6 reruns the live
+lanes on the final revision pair.
+
+== Ordinary gates (baseline)
+
+[source,sh]
+----
+PB=/home/lscoughlin/conc/tools/pasbuild
+BLAISE=/home/lscoughlin/blaise/compiler/target/blaise
+"$PB" test --no-incremental -p debug --compiler "$BLAISE"
+"$PB" test --no-incremental -p release --compiler "$BLAISE"
+----
+
+Both profiles: `OK (218 tests)`, all passed, on the pinned builder.
+Captured in `baseline/gates.txt`. The gates run `clean` first inside
+`run_probe.sh`: stale `target/units/*.o` left by `compile`/`install`
+goals shadow the sources in the test-compile unit path and carry
+cached interfaces without overload-group override linkage (see
+`SEAMS.adoc`), so a clean tree is the only green start.
+
+== Sharing proof
+
+* `mixed_consumer/` builds against the installed `blaise-sql`
+  package and runs ordinary direct + pooled handles alongside the
+  separate `P0Observed` wrappers in one process with identical
+  traffic (`baseline/mixed-*-run.log`: every observed handle prints
+  the same result as its ordinary twin).
+* `source_proof/` builds the deriving variant (`P0Inherit` derives
+  from `TSqlCommands`/`TSqlConnection`) from source with the pinned
+  compiler and runs it (`baseline/spproof-run.log`), proving the
+  shape POST-O1 uses inside the library build.
+* `plain_consumer/` is the ordinary-only image: `baseline/symbols.txt`
+  plus the `observer_symbol_hits=0` assertion (`baseline/observer.txt`)
+  prove it links zero observability symbols (patterns in
+  `baseline/observer.txt`; the fibre runtime's own `ObserveCancel`
+  API is explicitly out of scope).
+
+== Comparison output (candidate == baseline)
+
+`src/main` is byte-identical to `fff0338` (no ordinary change in
+this card), so `--check` must diff empty — and does:
+
+[source,sh]
+----
+bash probe/POST-O0/run_probe.sh --record   # regenerates baseline/
+bash probe/POST-O0/run_probe.sh --check    # PASSED: ordinary layouts,
+                                           # codegen and linked contents match
+----
+
+Compared artifacts: 9 public-record layout sizes (`layouts*.txt`),
+normalized `objdump -d` of 21 routines across the connect, pool
+acquire/return, exec, query, prepared exec, batch, transaction and
+fetch paths (`codegen/`), and the sorted plain-only symbol list
+(`symbols.txt`). Later cards rerun the same `--check` against these
+goldens; any ordinary-path drift fails the diff.
+
+== Toolchain findings (reported, not fixed here)
+
+1. Overload-group `override` declarations fail against the cached
+   interface (`no matching virtual base method found`); non-overloaded
+   overrides compile; in-source derivation compiles, links and runs.
+   Self-checking reproducer: `source_proof/repro_cached_overload.sh`
+   (negative + positive, `baseline/repro.log`). POST-O1's in-library
+   unit is unaffected; external subclasses must route re-declared
+   overload-group calls through the base static type until the
+   toolchain defect is fixed.
+2. Stale `target/units/*.o` shadow sources in test-compile and trip
+   the same defect class on the library's own suites; `pasbuild clean`
+   before gates is mandatory. Full analysis in `SEAMS.adoc`.

@@ -1,0 +1,9 @@
+P0 layout TSqlBinding=400
+P0 layout TSqlBoundCommand=24
+P0 layout TSqlColumn=56
+P0 layout TSqlCommandResult=16
+P0 layout TSqlOperation=16
+P0 layout TSqlParam=384
+P0 layout TSqlPoolOptions=16
+P0 layout TSqlTxOptions=8
+P0 layout TSqlValue=376

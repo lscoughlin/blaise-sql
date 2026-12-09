@@ -1,0 +1,5 @@
+P0 repro: overload override via cached interface (expect failure)
+P0 repro: negative case holds (override rejected as recorded)
+P0 repro: plain override via cached interface (expect success)
+P0 repro: positive control compiled
+P0 repro done failed=0
