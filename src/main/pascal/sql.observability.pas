@@ -152,6 +152,13 @@ function SqlObservationStart(AOperation: TSqlObservedOperation;
   agrees; pass the empty string for mixed batches. }
 function SqlObservedOperationName(const ASql: string): string;
 
+{ POST-O3 interim for the POST-O2 handoff shape: wrap an ordinary row
+  set in the observed cursor row set above. POST-O2 owns the final
+  shared handoff; converge there at merge. }
+function SqlWrapObservedCursor(AInner: TSqlRowSet;
+  const AQuery: TSqlObservationStart; AObserver: TSqlObserver;
+  AQueryState: TSqlObserverState): TSqlRowSet;
+
 { Result builders. A successful execution carries its affected-row
   count; every error mapping carries -1 (unavailable) and the caller
   supplies the measured elapsed time. }
@@ -246,17 +253,35 @@ type
     property WrappedConnection: TSqlConnection read FConn;
   end;
 
+  { Forward reference: the pool's AcquireObserved wraps every inner
+    checkout in the pooled-connection class below. }
+  TSqlObservedPooledConnection = class;
+
   { Observed-side pool handle. Derives from TSqlCommands, retains the
     ordinary pool (and the observer) for the attached lifetime and
-    forwards the public options, acquisition, diagnostics, close and
-    drain surface. State snapshots, checkout inheritance and pooled
-    event emission land with POST-O3. }
+    forwards the public options, diagnostics, close and drain surface.
+    POST-O3 adds pool state snapshots, checkout inheritance and pooled
+    event emission on top of the POST-O1 forwarding shape. Every inner
+    checkout is created through AcquireObserved and wrapped in a
+    TSqlObservedPooledConnection, so the local used count matches the
+    inner checked-out count structurally; idle counts mirror the inner
+    pool at snapshot time. Snapshots are built under the pool mutex and
+    emitted after unlocking. }
   TSqlObservedPool = class(TSqlCommands)
   private
     FPool: TSqlPool;
     FObserver: TSqlObserver;
     FTarget: TSqlObservationTarget;
     FPoolName: string;
+    FMutex: TMutex;
+    FPoolId: Int64;
+    FRevision: Int64;
+    FUsed: Int;
+    FPending: Int;
+    FClosed: Boolean;
+    procedure NoteChange(AUsedDelta, APendingDelta: Int);
+    function AcquireObserved(const AOp: TSqlOperation;
+      AEmitAcquire: Boolean): TSqlObservedPooledConnection;
   public
     constructor Create(APool: TSqlPool; AObserver: TSqlObserver;
       const ATarget: TSqlObservationTarget; const APoolName: string);
@@ -265,6 +290,10 @@ type
     function ObservationTarget: TSqlObservationTarget;
     function Options: TSqlPoolOptions;
     function DefaultPattern: TSqlNamedVariablePattern;
+    { Correlation id for pool snapshots (one per observed pool) and
+      the latest emitted snapshot revision. }
+    function PoolId: Int64;
+    function Revision: Int64;
     function Acquire(const AOp: TSqlOperation): TSqlConnection; virtual;
     function CreateCommandSet: TSqlCommandSet; overload; override;
     function CreateCommandSet(const ASavepointName: string): TSqlCommandSet;
@@ -433,6 +462,264 @@ type
     procedure Commit(const AOp: TSqlOperation); override;
     procedure Rollback(const AOp: TSqlOperation); override;
     procedure Close; override;
+  end;
+  { Observed-side pooled checkout. Wraps one ordinary pooled connection
+    (one exclusive physical session) and reports back to the owning
+    observed pool exactly once, from Close or the destructor. Holds a
+    sooPoolLease scope from grant to settlement; any forwarded command
+    that raises marks the lease faulted. Event emission covers prepared
+    execution (through replayed inner statements) and the transaction
+    handle below. }
+  TSqlObservedPooledConnection = class(TSqlConnection)
+  private
+    FPoolback: TSqlObservedPool;
+    FInner: TSqlConnection;
+    FObserver: TSqlObserver;
+    FTarget: TSqlObservationTarget;
+    FPoolName: string;
+    FLease: TSqlObservedScope;
+    FLeaseStart: TSqlObservationStart;
+    FFaulted: Boolean;
+    FLeaseErrorType: string;
+    FSettled: Boolean;
+    procedure NoteFault(E: Exception);
+    procedure Settle;
+    function ExecPassThrough(const ASql: string;
+      const AParams: array of TSqlParam;
+      const AOp: TSqlOperation): TSqlCommandResult;
+    function QueryPassThrough(const ASql: string;
+      const AParams: array of TSqlParam;
+      const AOp: TSqlOperation): TSqlRowSet;
+  public
+    constructor Create(APool: TSqlObservedPool;
+      AInner: TSqlConnection; AObserver: TSqlObserver;
+      const ATarget: TSqlObservationTarget; const APoolName: string;
+      const ALeaseStart: TSqlObservationStart);
+    destructor Destroy; override;
+    function Observer: TSqlObserver;
+    function ObservationTarget: TSqlObservationTarget;
+    function GetNamedVariablePattern: TSqlNamedVariablePattern; override;
+    procedure SetNamedVariablePattern(
+      APattern: TSqlNamedVariablePattern); override;
+    function BeginTransaction(const AOptions: TSqlTxOptions;
+      const AOp: TSqlOperation): TSqlTransaction; override;
+    function Capability(
+      AFactory: TSqlCapabilityFactory): TSqlCapability; override;
+    function CreateCommandSet: TSqlCommandSet; overload; override;
+    function CreateCommandSet(const ASavepointName: string): TSqlCommandSet;
+      overload; override;
+    function CreateCommandSet(const ASavepointName: string;
+      const AOp: TSqlOperation): TSqlCommandSet; overload; override;
+    function Prepare(const ASql: string): TSqlStatement; override;
+    function PrepareBatch(const ASql: string): TBatchStatement; override;
+    function Exec(const ASql: string; const AParams: array of TSqlParam;
+      const AOp: TSqlOperation): TSqlCommandResult; override;
+    function Query(const ASql: string; const AParams: array of TSqlParam;
+      const AOp: TSqlOperation): TSqlRowSet; override;
+    procedure Close; override;
+    property WrappedConnection: TSqlConnection read FInner;
+  end;
+
+  { Observed-side pooled transaction. Retains the inner transaction and
+    the observed checkout (so the session chain outlives either handle)
+    and emits begin/commit/rollback plus per-command events. All rule
+    enforcement stays in the inner handle. }
+  TSqlObservedPooledTransaction = class(TSqlTransaction)
+  private
+    FCheckout: TSqlObservedPooledConnection;
+    FInnerTx: TSqlTransaction;
+    FObserver: TSqlObserver;
+    FTarget: TSqlObservationTarget;
+    FPoolName: string;
+    procedure NoteFault(E: Exception);
+  public
+    constructor Create(ACheckout: TSqlObservedPooledConnection;
+      AInnerTx: TSqlTransaction; AObserver: TSqlObserver;
+      const ATarget: TSqlObservationTarget; const APoolName: string);
+    destructor Destroy; override;
+    function GetNamedVariablePattern: TSqlNamedVariablePattern;
+      override;
+    function GetState: TSqlTxState; override;
+    function CreateCommandSet: TSqlCommandSet; overload; override;
+    function CreateCommandSet(const ASavepointName: string): TSqlCommandSet;
+      overload; override;
+    function CreateCommandSet(const ASavepointName: string;
+      const AOp: TSqlOperation): TSqlCommandSet; overload; override;
+    function Prepare(const ASql: string): TSqlStatement; override;
+    function PrepareBatch(const ASql: string): TBatchStatement; override;
+    function Exec(const ASql: string; const AParams: array of TSqlParam;
+      const AOp: TSqlOperation): TSqlCommandResult; override;
+    function Query(const ASql: string; const AParams: array of TSqlParam;
+      const AOp: TSqlOperation): TSqlRowSet; override;
+    function Capability(
+      AFactory: TSqlCapabilityFactory): TSqlCapability; override;
+    procedure Commit(const AOp: TSqlOperation); override;
+    procedure Rollback(const AOp: TSqlOperation); override;
+    procedure Close; override;
+    property WrappedTransaction: TSqlTransaction read FInnerTx;
+  end;
+
+  { Pool-owned observed statement. Binds locally with the inherited S1
+    binder; each execution acquires an implicit checkout, replays the
+    snapshot bindings onto a fresh inner statement and runs the
+    ordinary path. The implicit checkout never emits sooPoolAcquire;
+    its hold is covered by the sooExec/sooQuery scope and the
+    grant/return snapshots. }
+  TSqlObservedPoolStatement = class(TSqlStatement)
+  private
+    FPool: TSqlObservedPool;
+    FOwner: TSqlOwner;
+    function ExecOnImplicit(
+      const ASnap: TSqlStatementSnapshot;
+      const AOp: TSqlOperation): TSqlCommandResult;
+    function QueryOnImplicit(
+      const ASnap: TSqlStatementSnapshot;
+      const AOp: TSqlOperation;
+      const AStart: TSqlObservationStart;
+      AState: TSqlObserverState): TSqlRowSet;
+    function ExecCore(const AOp: TSqlOperation): TSqlCommandResult;
+    function QueryCore(const AOp: TSqlOperation): TSqlRowSet;
+  public
+    constructor Create(APool: TSqlObservedPool; const ASql: string;
+      APattern: TSqlNamedVariablePattern);
+    destructor Destroy; override;
+    function Query: TSqlRowSet; overload; override;
+    function Query(const AOp: TSqlOperation): TSqlRowSet; overload;
+      override;
+    function Exec: TSqlCommandResult; overload; override;
+    function Exec(const AOp: TSqlOperation): TSqlCommandResult; overload;
+      override;
+  end;
+
+  { Pool-owned observed batch. Same implicit-checkout replay per queued
+    entry; one sooBatch completion per Exec with BatchSize set. }
+  TSqlObservedPoolBatch = class(TBatchStatement)
+  private
+    FPool: TSqlObservedPool;
+    FOwner: TSqlOwner;
+    function RunCore(const AOp: TSqlOperation): TSqlCommandResults;
+  public
+    constructor Create(APool: TSqlObservedPool; const ASql: string;
+      APattern: TSqlNamedVariablePattern);
+    destructor Destroy; override;
+    function Exec: TSqlCommandResults; overload; override;
+    function Exec(const AOp: TSqlOperation): TSqlCommandResults; overload;
+      override;
+  end;
+
+  { Checkout- or transaction-owned observed statement. Retains the
+    observed checkout (and the observed transaction when prepared from
+    one); execution replays onto a fresh inner statement on that
+    checkout or transaction handle. }
+  TSqlObservedCheckoutStatement = class(TSqlStatement)
+  private
+    FCheckout: TSqlObservedPooledConnection;
+    FTx: TSqlObservedPooledTransaction;
+    FOwner: TSqlOwner;
+    function ExecOnHandle(
+      const ASnap: TSqlStatementSnapshot;
+      const AOp: TSqlOperation): TSqlCommandResult;
+    function QueryOnHandle(
+      const ASnap: TSqlStatementSnapshot;
+      const AOp: TSqlOperation; const AStart: TSqlObservationStart;
+      AState: TSqlObserverState): TSqlRowSet;
+    function ExecCore(const AOp: TSqlOperation): TSqlCommandResult;
+    function QueryCore(const AOp: TSqlOperation): TSqlRowSet;
+  public
+    constructor Create(ACheckout: TSqlObservedPooledConnection;
+      ATx: TSqlObservedPooledTransaction; const ASql: string;
+      APattern: TSqlNamedVariablePattern);
+    destructor Destroy; override;
+    function Query: TSqlRowSet; overload; override;
+    function Query(const AOp: TSqlOperation): TSqlRowSet; overload;
+      override;
+    function Exec: TSqlCommandResult; overload; override;
+    function Exec(const AOp: TSqlOperation): TSqlCommandResult; overload;
+      override;
+  end;
+
+  { Checkout- or transaction-owned observed batch. }
+  TSqlObservedCheckoutBatch = class(TBatchStatement)
+  private
+    FCheckout: TSqlObservedPooledConnection;
+    FTx: TSqlObservedPooledTransaction;
+    FOwner: TSqlOwner;
+    function RunCore(const AOp: TSqlOperation): TSqlCommandResults;
+  public
+    constructor Create(ACheckout: TSqlObservedPooledConnection;
+      ATx: TSqlObservedPooledTransaction; const ASql: string;
+      APattern: TSqlNamedVariablePattern);
+    destructor Destroy; override;
+    function Exec: TSqlCommandResults; overload; override;
+    function Exec(const AOp: TSqlOperation): TSqlCommandResults; overload;
+      override;
+  end;
+
+  { Observed cursor row set: POST-O3 interim for the POST-O2 handoff
+    shape. Forwards every call to the ordinary row set, counts rows
+    delivered to the enumerator and emits exactly one terminal
+    CursorFinished at clean EOF, early close, destruction, or a
+    terminal fetch/decode/finish failure. Retains the query state
+    until that terminal callback. POST-O2 owns the final shared
+    handoff; converge there at merge. }
+  TSqlObservedCursorRowSet = class(TSqlRowSet)
+  private
+    FInner: TSqlRowSet;
+    FObserver: TSqlObserver;
+    FQuery: TSqlObservationStart;
+    FQueryState: TSqlObserverState;
+    FHandoffNs: Int64;
+    FRows: Int64;
+    FTerminal: Boolean;
+    FEnumIssued: Boolean;
+    function CursorElapsed: Int64;
+    procedure EmitTerminal(const AResult: TSqlCursorResult);
+    procedure NoteEof;
+    procedure NoteEarlyClose;
+    procedure NoteAbandon;
+    procedure NoteFailure(E: Exception);
+  protected
+    procedure ReleaseOwnership; virtual;
+  public
+    constructor Create(AInner: TSqlRowSet;
+      const AQuery: TSqlObservationStart; AObserver: TSqlObserver;
+      AQueryState: TSqlObserverState);
+    destructor Destroy; override;
+    function GetColumns: TSqlColumnArray; override;
+    procedure DoClose; override;
+    function GetEnumerator: TSqlRowEnumerator; override;
+    function ColumnCount: Int; override;
+    function Column(AIndex: Int): TSqlColumn; override;
+    property WrappedRowSet: TSqlRowSet read FInner;
+  end;
+
+  TSqlObservedCursorEnumerator = class(TSqlRowEnumerator)
+  private
+    FOwner: TSqlObservedCursorRowSet;
+    FInner: TSqlRowEnumerator;
+  public
+    constructor Create(AOwner: TSqlObservedCursorRowSet;
+      AInner: TSqlRowEnumerator);
+    destructor Destroy; override;
+    function MoveNext: Boolean; override;
+    function GetCurrent: TSqlRow; override;
+  end;
+
+  { Pooled-query row set: the cursor wrapper above plus ownership of
+    the implicit checkout until cursor settlement. The terminal
+    callback runs first, then the checkout is closed (and freed when
+    the pool convenience path owns it). }
+  TSqlObservedPooledRowSet = class(TSqlObservedCursorRowSet)
+  private
+    FCheckout: TSqlObservedPooledConnection;
+    FOwnsCheckout: Boolean;
+  protected
+    procedure ReleaseOwnership; override;
+  public
+    constructor Create(AInner: TSqlRowSet;
+      const AQuery: TSqlObservationStart; AObserver: TSqlObserver;
+      AQueryState: TSqlObserverState;
+      ACheckout: TSqlObservedPooledConnection; AOwnsCheckout: Boolean);
   end;
 
 function SqlConnectObserved(AConnector: TSqlConnector;
@@ -986,6 +1273,215 @@ begin
   FConn.Close();
 end;
 
+{ POST-O3 helpers }
+
+function ObsElapsed(const AStart: TSqlObservationStart): Int64;
+begin
+  Result := MonotonicNowNs() - AStart.StartedNs;
+  if Result < 0 then
+    Result := 0;
+end;
+
+function ObsRowsOf(const ARes: TSqlCommandResult): Int64;
+begin
+  if ARes.HasRowsAffected then
+    Result := ARes.RowsAffected
+  else
+    Result := -1;
+end;
+
+{ Word characters for the operation-name scan. }
+function IsObsWordStart(C: Int): Boolean;
+begin
+  Result := ((C >= Ord('a')) and (C <= Ord('z'))) or
+    ((C >= Ord('A')) and (C <= Ord('Z'))) or (C = Ord('_'));
+end;
+
+function IsObsWordChar(C: Int): Boolean;
+begin
+  Result := IsObsWordStart(C) or ((C >= Ord('0')) and
+    (C <= Ord('9')));
+end;
+
+{ First-word scan mirroring the Sql.Core lexer skipping rules:
+  whitespace, line and block comments, single-quoted strings with ''
+  escapes, double-quoted/backtick identifiers, bracketed identifiers
+  and dollar-quoted strings never contribute the word. }
+function ScanObservedFirstWord(const ASql: string): string;
+var
+  N, I, C, Q, TagLen, K: Int;
+  Tag, Word: string;
+begin
+  Result := '';
+  N := Length(ASql);
+  I := 0;
+  while I < N do
+  begin
+    C := OrdAt(ASql, I);
+    if (C = Ord(' ')) or (C = 9) or (C = 10) or
+      (C = 13) then
+      I := I + 1
+    else if (C = Ord(';')) or (C = Ord('(')) or (C = Ord(')')) or
+      (C = Ord(',')) then
+      I := I + 1
+    else if (C = Ord('-')) and (I + 1 < N) and
+      (OrdAt(ASql, I + 1) = Ord('-')) then
+    begin
+      I := I + 2;
+      while (I < N) and (OrdAt(ASql, I) <> 10) do
+        I := I + 1;
+    end
+    else if (C = Ord('/')) and (I + 1 < N) and
+      (OrdAt(ASql, I + 1) = Ord('*')) then
+    begin
+      I := I + 2;
+      while (I + 1 < N) and
+        ((OrdAt(ASql, I) <> Ord('*')) or
+        (OrdAt(ASql, I + 1) <> Ord('/'))) do
+        I := I + 1;
+      I := I + 2;
+    end
+    else if C = Ord('''') then
+    begin
+      I := I + 1;
+      while I < N do
+      begin
+        if OrdAt(ASql, I) = Ord('''') then
+        begin
+          if (I + 1 < N) and (OrdAt(ASql, I + 1) = Ord('''')) then
+            I := I + 2
+          else
+          begin
+            I := I + 1;
+            Break;
+          end;
+        end
+        else
+          I := I + 1;
+      end;
+    end
+    else if (C = Ord('"')) or (C = Ord('`')) then
+    begin
+      Q := C;
+      I := I + 1;
+      while (I < N) and (OrdAt(ASql, I) <> Q) do
+        I := I + 1;
+      I := I + 1;
+    end
+    else if C = Ord('[') then
+    begin
+      I := I + 1;
+      while (I < N) and (OrdAt(ASql, I) <> Ord(']')) do
+        I := I + 1;
+      I := I + 1;
+    end
+    else if C = Ord('$') then
+    begin
+      Tag := '$';
+      K := I + 1;
+      while (K < N) and IsObsWordChar(OrdAt(ASql, K)) do
+      begin
+        Tag := Tag + Chr(OrdAt(ASql, K));
+        K := K + 1;
+      end;
+      if (K < N) and (OrdAt(ASql, K) = Ord('$')) then
+      begin
+        Tag := Tag + '$';
+        TagLen := Length(Tag);
+        I := K + 1;
+        while I + TagLen <= N do
+        begin
+          if Copy(ASql, I, TagLen) = Tag then
+          begin
+            I := I + TagLen;
+            Break;
+          end;
+          I := I + 1;
+        end;
+      end
+      else
+        I := I + 1;
+    end
+    else if IsObsWordStart(C) then
+    begin
+      Word := '';
+      while (I < N) and IsObsWordChar(OrdAt(ASql, I)) do
+      begin
+        Word := Word + Chr(OrdAt(ASql, I));
+        I := I + 1;
+      end;
+      Result := UpperCase(Word);
+      Exit;
+    end
+    else
+      I := I + 1;
+  end;
+end;
+
+function SqlWrapObservedCursor(AInner: TSqlRowSet;
+  const AQuery: TSqlObservationStart; AObserver: TSqlObserver;
+  AQueryState: TSqlObserverState): TSqlRowSet;
+begin
+  Result := TSqlObservedCursorRowSet.Create(AInner, AQuery, AObserver,
+    AQueryState);
+end;
+
+{ Replay one snapshot's bindings onto a fresh inner statement through
+  the public binder. Snapshot and destination share the same SQL, so
+  the replay cannot fail validation. }
+procedure ReplayObservedBinds(ADest: TSqlPreparedStatement;
+  const ASnap: TSqlStatementSnapshot);
+var
+  I: Int;
+begin
+  for I := 0 to High(ASnap.Bindings) do
+  begin
+    if ASnap.Bindings[I].IsPositional then
+      ADest.Bind(ASnap.Bindings[I].Position,
+        ASnap.Bindings[I].Value)
+    else
+      ADest.Bind(ASnap.Bindings[I].Name, ASnap.Bindings[I].Value);
+  end;
+end;
+
+{ Prepare a fresh inner statement on a checkout for replay, capturing
+  the wrapper's prepare-time pattern even when the checkout pattern
+  changed since. The set/restore window is synchronous on a
+  single-owner checkout. }
+function PrepareInnerForReplay(AInner: TSqlConnection;
+  const ASql: string; APattern: TSqlNamedVariablePattern):
+  TSqlStatement;
+var
+  Saved: TSqlNamedVariablePattern;
+begin
+  Saved := AInner.NamedVariablePattern;
+  if Saved <> APattern then
+    AInner.NamedVariablePattern := APattern;
+  try
+    Result := AInner.Prepare(ASql);
+  finally
+    if Saved <> APattern then
+      AInner.NamedVariablePattern := Saved;
+  end;
+end;
+
+function PrepareInnerBatchForReplay(AInner: TSqlConnection;
+  const ASql: string; APattern: TSqlNamedVariablePattern):
+  TBatchStatement;
+var
+  Saved: TSqlNamedVariablePattern;
+begin
+  Saved := AInner.NamedVariablePattern;
+  if Saved <> APattern then
+    AInner.NamedVariablePattern := APattern;
+  try
+    Result := AInner.PrepareBatch(ASql);
+  finally
+    if Saved <> APattern then
+      AInner.NamedVariablePattern := Saved;
+  end;
+end;
+
 { TSqlObservedPool }
 
 constructor TSqlObservedPool.Create(APool: TSqlPool;
@@ -995,6 +1491,7 @@ begin
   inherited Create();
   FPool := nil;
   FObserver := nil;
+  FMutex := nil;
   if APool = nil then
   begin
     FailObserved('observe',
@@ -1011,12 +1508,27 @@ begin
   FObserver := AObserver;
   FTarget := ATarget;
   FPoolName := APoolName;
+  FMutex := TMutex.Create();
+  FPoolId := NextOwnerId();
+  FRevision := 0;
+  FUsed := 0;
+  FPending := 0;
+  FClosed := False;
+  NoteChange(0, 0);
 end;
 
 destructor TSqlObservedPool.Destroy;
 begin
+  try
+    Close();
+  except
+    on E: Exception do
+      ;
+  end;
   if FPool <> nil then
     FPool.Free();
+  if FMutex <> nil then
+    FMutex.Free();
   inherited Destroy();
 end;
 
@@ -1040,12 +1552,121 @@ begin
   Result := FPool.DefaultPattern();
 end;
 
+function TSqlObservedPool.PoolId: Int64;
+begin
+  Result := FPoolId;
+end;
+
+function TSqlObservedPool.Revision: Int64;
+begin
+  if FMutex = nil then
+  begin
+    Result := 0;
+    Exit;
+  end;
+  FMutex.Lock();
+  try
+    Result := FRevision;
+  finally
+    FMutex.Unlock();
+  end;
+end;
+
+{ Build one snapshot under the pool mutex and emit it after unlocking:
+  callbacks never run under the mutex. }
+procedure TSqlObservedPool.NoteChange(AUsedDelta, APendingDelta: Int);
+var
+  S: TSqlPoolState;
+begin
+  if (FMutex = nil) or (FPool = nil) or (FObserver = nil) then
+    Exit;
+  FMutex.Lock();
+  try
+    FUsed := FUsed + AUsedDelta;
+    FPending := FPending + APendingDelta;
+    FRevision := FRevision + 1;
+    S.Target := FTarget;
+    S.PoolName := FPoolName;
+    S.PoolId := FPoolId;
+    S.Revision := FRevision;
+    S.MaxSessions := FPool.Options.MaxSessions;
+    S.IdleSessions := FPool.IdleSessions();
+    S.UsedSessions := FUsed;
+    S.PendingRequests := FPending;
+    S.Drained := FClosed and (FUsed = 0);
+  finally
+    FMutex.Unlock();
+  end;
+  SqlEmitPoolState(FObserver, S);
+end;
+
+{ The single choke point for every inner checkout: explicit Acquire
+  emits a sooPoolAcquire pair around the wait, and every path opens a
+  sooPoolLease scope at grant. Failures restore the waiter count and
+  map onto timeout/cancel/failure with PoolWaitTimedOut only for an
+  acquire that expired waiting for pool capacity. }
+function TSqlObservedPool.AcquireObserved(const AOp: TSqlOperation;
+  AEmitAcquire: Boolean): TSqlObservedPooledConnection;
+var
+  AcqStart, LeaseStart: TSqlObservationStart;
+  AcqScope: TSqlObservedScope;
+  Inner: TSqlConnection;
+begin
+  Result := nil;
+  NoteChange(0, 1);
+  AcqScope := nil;
+  if AEmitAcquire then
+  begin
+    AcqStart := SqlObservationStart(sooPoolAcquire, FTarget,
+      FPoolName, '', 0);
+    AcqScope := TSqlObservedScope.Create(FObserver, AcqStart);
+  end;
+  try
+    Inner := FPool.Acquire(AOp);
+  except
+    on E: Exception do
+    begin
+      NoteChange(0, -1);
+      if AcqScope <> nil then
+      begin
+        try
+          if E is ESqlTimeoutError then
+            AcqScope.Finish(SqlErrorResult(E, ObsElapsed(AcqStart),
+              True))
+          else
+            AcqScope.Finish(SqlErrorResult(E, ObsElapsed(AcqStart),
+              False));
+        finally
+          AcqScope.Free();
+        end;
+      end;
+      raise;
+    end;
+  end;
+  LeaseStart := SqlObservationStart(sooPoolLease, FTarget, FPoolName,
+    '', 0);
+  Result := TSqlObservedPooledConnection.Create(Self, Inner,
+    FObserver, FTarget, FPoolName, LeaseStart);
+  NoteChange(1, -1);
+  if AcqScope <> nil then
+  begin
+    try
+      AcqScope.Finish(SqlOkResult(-1, ObsElapsed(AcqStart)));
+    finally
+      AcqScope.Free();
+    end;
+  end;
+end;
+
 function TSqlObservedPool.Acquire(
   const AOp: TSqlOperation): TSqlConnection;
 begin
-  Result := FPool.Acquire(AOp);
+  Result := AcquireObserved(AOp, True);
 end;
 
+{ Command-set routing stays on the ordinary factory until POST-O4
+  lands its observed set factory in this unit; the override one-liners
+  then call it with the retained ordinary handle. }
 function TSqlObservedPool.CreateCommandSet: TSqlCommandSet;
 begin
   Result := BaseCommands(FPool).CreateCommandSet();
@@ -1066,27 +1687,83 @@ end;
 
 function TSqlObservedPool.Prepare(const ASql: string): TSqlStatement;
 begin
-  Result := FPool.Prepare(ASql);
+  Result := TSqlObservedPoolStatement.Create(Self, ASql,
+    FPool.DefaultPattern());
 end;
 
 function TSqlObservedPool.PrepareBatch(
   const ASql: string): TBatchStatement;
 begin
-  Result := FPool.PrepareBatch(ASql);
+  Result := TSqlObservedPoolBatch.Create(Self, ASql,
+    FPool.DefaultPattern());
 end;
 
 function TSqlObservedPool.Exec(const ASql: string;
   const AParams: array of TSqlParam;
   const AOp: TSqlOperation): TSqlCommandResult;
+var
+  Start: TSqlObservationStart;
+  Scope: TSqlObservedScope;
+  Checkout: TSqlObservedPooledConnection;
 begin
-  Result := FPool.Exec(ASql, AParams, AOp);
+  Start := SqlObservationStart(sooExec, FTarget, FPoolName,
+    SqlObservedOperationName(ASql), 0);
+  Scope := TSqlObservedScope.Create(FObserver, Start);
+  try
+    Checkout := AcquireObserved(AOp, False);
+    try
+      Result := Checkout.ExecPassThrough(ASql, AParams, AOp);
+    finally
+      Checkout.Close();
+      Checkout.Free();
+    end;
+    Scope.Finish(SqlOkResult(ObsRowsOf(Result), ObsElapsed(Start)));
+  except
+    on E: Exception do
+    begin
+      Scope.Finish(SqlErrorResult(E, ObsElapsed(Start), False));
+      raise;
+    end;
+  end;
+  Scope.Free();
 end;
 
 function TSqlObservedPool.Query(const ASql: string;
   const AParams: array of TSqlParam;
   const AOp: TSqlOperation): TSqlRowSet;
+var
+  Start: TSqlObservationStart;
+  Scope: TSqlObservedScope;
+  Checkout: TSqlObservedPooledConnection;
+  InnerRows: TSqlRowSet;
 begin
-  Result := FPool.Query(ASql, AParams, AOp);
+  Result := nil;
+  Start := SqlObservationStart(sooQuery, FTarget, FPoolName,
+    SqlObservedOperationName(ASql), 0);
+  Scope := TSqlObservedScope.Create(FObserver, Start);
+  try
+    Checkout := AcquireObserved(AOp, False);
+    try
+      InnerRows := Checkout.QueryPassThrough(ASql, AParams, AOp);
+    except
+      on E: Exception do
+      begin
+        Checkout.Close();
+        Checkout.Free();
+        raise;
+      end;
+    end;
+    Result := TSqlObservedPooledRowSet.Create(InnerRows, Start,
+      FObserver, Scope.ObserverState(), Checkout, True);
+    Scope.Finish(SqlOkResult(-1, ObsElapsed(Start)));
+  except
+    on E: Exception do
+    begin
+      Scope.Finish(SqlErrorResult(E, ObsElapsed(Start), False));
+      raise;
+    end;
+  end;
+  Scope.Free();
 end;
 
 function TSqlObservedPool.ActiveSessions: Int;
@@ -1105,7 +1782,24 @@ begin
 end;
 
 procedure TSqlObservedPool.Close;
+var
+  Already: Boolean;
 begin
+  if (FMutex = nil) or (FPool = nil) then
+    Exit;
+  FMutex.Lock();
+  try
+    Already := FClosed;
+    FClosed := True;
+  finally
+    FMutex.Unlock();
+  end;
+  if Already then
+  begin
+    FPool.Close();
+    Exit;
+  end;
+  NoteChange(0, 0);
   FPool.Close();
 end;
 
@@ -1113,6 +1807,1098 @@ function TSqlObservedPool.WaitDrained(
   const AOp: TSqlOperation): Boolean;
 begin
   Result := FPool.WaitDrained(AOp);
+end;
+
+{ TSqlObservedPooledConnection }
+
+constructor TSqlObservedPooledConnection.Create(
+  APool: TSqlObservedPool; AInner: TSqlConnection;
+  AObserver: TSqlObserver; const ATarget: TSqlObservationTarget;
+  const APoolName: string; const ALeaseStart: TSqlObservationStart);
+begin
+  inherited Create();
+  FPoolback := nil;
+  FInner := nil;
+  FObserver := nil;
+  FLease := nil;
+  if APool = nil then
+  begin
+    FailObserved('observe',
+      'Observed checkout requires an owning pool');
+    Exit;
+  end;
+  if AInner = nil then
+  begin
+    FailObserved('observe',
+      'Observed checkout requires a wrapped connection');
+    Exit;
+  end;
+  if AObserver = nil then
+  begin
+    FailObserved('observe',
+      'Observed checkout requires a non-nil observer');
+    Exit;
+  end;
+  FPoolback := APool;
+  FInner := AInner;
+  FObserver := AObserver;
+  FTarget := ATarget;
+  FPoolName := APoolName;
+  FLeaseStart := ALeaseStart;
+  FFaulted := False;
+  FLeaseErrorType := '';
+  FSettled := False;
+  FLease := TSqlObservedScope.Create(AObserver, ALeaseStart);
+end;
+
+destructor TSqlObservedPooledConnection.Destroy;
+begin
+  try
+    Settle();
+  except
+    on E: Exception do
+      ;
+  end;
+  if FLease <> nil then
+    FLease.Free();
+  if FInner <> nil then
+    FInner.Free();
+  inherited Destroy();
+end;
+
+function TSqlObservedPooledConnection.Observer: TSqlObserver;
+begin
+  Result := FObserver;
+end;
+
+function TSqlObservedPooledConnection.ObservationTarget:
+  TSqlObservationTarget;
+begin
+  Result := FTarget;
+end;
+
+procedure TSqlObservedPooledConnection.NoteFault(E: Exception);
+begin
+  if FFaulted then
+    Exit;
+  FFaulted := True;
+  FLeaseErrorType := SqlBoundedErrorType(E);
+end;
+
+{ Exactly-once settlement: the inner close returns the session, the
+  lease scope finishes faulted or clean, and the pool snapshot follows.
+  Inner Close is non-raising by design; the finally still guarantees
+  the pool accounting when it is not. }
+procedure TSqlObservedPooledConnection.Settle;
+var
+  Res: TSqlObservationResult;
+begin
+  if FSettled then
+    Exit;
+  FSettled := True;
+  try
+    if FInner <> nil then
+      FInner.Close();
+  finally
+    if FFaulted then
+    begin
+      Res.Outcome := sooFailed;
+      Res.ElapsedNs := ObsElapsed(FLeaseStart);
+      Res.ErrorType := FLeaseErrorType;
+      Res.SqlState := '';
+      Res.OutcomeUnknown := False;
+      Res.RowsAffected := -1;
+      Res.PoolWaitTimedOut := False;
+    end
+    else
+      Res := SqlOkResult(-1, ObsElapsed(FLeaseStart));
+    if FLease <> nil then
+      FLease.Finish(Res);
+    if FPoolback <> nil then
+      FPoolback.NoteChange(-1, 0);
+  end;
+end;
+
+procedure TSqlObservedPooledConnection.Close;
+begin
+  Settle();
+end;
+
+function TSqlObservedPooledConnection.ExecPassThrough(
+  const ASql: string; const AParams: array of TSqlParam;
+  const AOp: TSqlOperation): TSqlCommandResult;
+begin
+  try
+    Result := FInner.Exec(ASql, AParams, AOp);
+  except
+    on E: Exception do
+    begin
+      NoteFault(E);
+      raise;
+    end;
+  end;
+end;
+
+function TSqlObservedPooledConnection.QueryPassThrough(
+  const ASql: string; const AParams: array of TSqlParam;
+  const AOp: TSqlOperation): TSqlRowSet;
+begin
+  try
+    Result := FInner.Query(ASql, AParams, AOp);
+  except
+    on E: Exception do
+    begin
+      NoteFault(E);
+      raise;
+    end;
+  end;
+end;
+
+function TSqlObservedPooledConnection.GetNamedVariablePattern:
+  TSqlNamedVariablePattern;
+begin
+  Result := FInner.NamedVariablePattern;
+end;
+
+procedure TSqlObservedPooledConnection.SetNamedVariablePattern(
+  APattern: TSqlNamedVariablePattern);
+begin
+  FInner.NamedVariablePattern := APattern;
+end;
+
+function TSqlObservedPooledConnection.BeginTransaction(
+  const AOptions: TSqlTxOptions;
+  const AOp: TSqlOperation): TSqlTransaction;
+var
+  Start: TSqlObservationStart;
+  Scope: TSqlObservedScope;
+  InnerTx: TSqlTransaction;
+begin
+  Result := nil;
+  Start := SqlObservationStart(sooBeginTransaction, FTarget,
+    FPoolName, '', 0);
+  Scope := TSqlObservedScope.Create(FObserver, Start);
+  try
+    try
+      InnerTx := FInner.BeginTransaction(AOptions, AOp);
+    except
+      on E: Exception do
+      begin
+        NoteFault(E);
+        raise;
+      end;
+    end;
+    Result := TSqlObservedPooledTransaction.Create(Self, InnerTx,
+      FObserver, FTarget, FPoolName);
+    Scope.Finish(SqlOkResult(-1, ObsElapsed(Start)));
+  except
+    on E: Exception do
+    begin
+      Scope.Finish(SqlErrorResult(E, ObsElapsed(Start), False));
+      raise;
+    end;
+  end;
+  Scope.Free();
+end;
+
+function TSqlObservedPooledConnection.Capability(
+  AFactory: TSqlCapabilityFactory): TSqlCapability;
+begin
+  Result := FInner.Capability(AFactory);
+end;
+
+{ Command-set routing stays on the ordinary factory until POST-O4
+  lands its observed set factory in this unit. }
+function TSqlObservedPooledConnection.CreateCommandSet: TSqlCommandSet;
+begin
+  Result := BaseCommands(FInner).CreateCommandSet();
+end;
+
+function TSqlObservedPooledConnection.CreateCommandSet(
+  const ASavepointName: string): TSqlCommandSet;
+begin
+  Result := BaseCommands(FInner).CreateCommandSet(ASavepointName);
+end;
+
+function TSqlObservedPooledConnection.CreateCommandSet(
+  const ASavepointName: string;
+  const AOp: TSqlOperation): TSqlCommandSet;
+begin
+  Result := BaseCommands(FInner).CreateCommandSet(ASavepointName, AOp);
+end;
+
+function TSqlObservedPooledConnection.Prepare(
+  const ASql: string): TSqlStatement;
+begin
+  Result := TSqlObservedCheckoutStatement.Create(Self, nil, ASql,
+    FInner.NamedVariablePattern);
+end;
+
+function TSqlObservedPooledConnection.PrepareBatch(
+  const ASql: string): TBatchStatement;
+begin
+  Result := TSqlObservedCheckoutBatch.Create(Self, nil, ASql,
+    FInner.NamedVariablePattern);
+end;
+
+function TSqlObservedPooledConnection.Exec(const ASql: string;
+  const AParams: array of TSqlParam;
+  const AOp: TSqlOperation): TSqlCommandResult;
+var
+  Start: TSqlObservationStart;
+  Scope: TSqlObservedScope;
+begin
+  Start := SqlObservationStart(sooExec, FTarget, FPoolName,
+    SqlObservedOperationName(ASql), 0);
+  Scope := TSqlObservedScope.Create(FObserver, Start);
+  try
+    try
+      Result := FInner.Exec(ASql, AParams, AOp);
+    except
+      on E: Exception do
+      begin
+        NoteFault(E);
+        raise;
+      end;
+    end;
+    Scope.Finish(SqlOkResult(ObsRowsOf(Result), ObsElapsed(Start)));
+  except
+    on E: Exception do
+    begin
+      Scope.Finish(SqlErrorResult(E, ObsElapsed(Start), False));
+      raise;
+    end;
+  end;
+  Scope.Free();
+end;
+
+function TSqlObservedPooledConnection.Query(const ASql: string;
+  const AParams: array of TSqlParam;
+  const AOp: TSqlOperation): TSqlRowSet;
+var
+  Start: TSqlObservationStart;
+  Scope: TSqlObservedScope;
+  InnerRows: TSqlRowSet;
+begin
+  Result := nil;
+  Start := SqlObservationStart(sooQuery, FTarget, FPoolName,
+    SqlObservedOperationName(ASql), 0);
+  Scope := TSqlObservedScope.Create(FObserver, Start);
+  try
+    try
+      InnerRows := FInner.Query(ASql, AParams, AOp);
+    except
+      on E: Exception do
+      begin
+        NoteFault(E);
+        raise;
+      end;
+    end;
+    Result := TSqlObservedPooledRowSet.Create(InnerRows, Start,
+      FObserver, Scope.ObserverState(), Self, False);
+    Scope.Finish(SqlOkResult(-1, ObsElapsed(Start)));
+  except
+    on E: Exception do
+    begin
+      Scope.Finish(SqlErrorResult(E, ObsElapsed(Start), False));
+      raise;
+    end;
+  end;
+  Scope.Free();
+end;
+
+{ TSqlObservedPooledTransaction }
+
+constructor TSqlObservedPooledTransaction.Create(
+  ACheckout: TSqlObservedPooledConnection; AInnerTx: TSqlTransaction;
+  AObserver: TSqlObserver; const ATarget: TSqlObservationTarget;
+  const APoolName: string);
+begin
+  inherited Create();
+  FCheckout := nil;
+  FInnerTx := nil;
+  if ACheckout = nil then
+  begin
+    FailObserved('observe',
+      'Observed transaction requires a checkout');
+    Exit;
+  end;
+  if AInnerTx = nil then
+  begin
+    FailObserved('observe',
+      'Observed transaction requires a wrapped transaction');
+    Exit;
+  end;
+  if AObserver = nil then
+  begin
+    FailObserved('observe',
+      'Observed transaction requires a non-nil observer');
+    Exit;
+  end;
+  FCheckout := ACheckout;
+  FInnerTx := AInnerTx;
+  FObserver := AObserver;
+  FTarget := ATarget;
+  FPoolName := APoolName;
+end;
+
+destructor TSqlObservedPooledTransaction.Destroy;
+begin
+  if FInnerTx <> nil then
+    FInnerTx.Free();
+  inherited Destroy();
+end;
+
+procedure TSqlObservedPooledTransaction.NoteFault(E: Exception);
+begin
+  if FCheckout <> nil then
+    FCheckout.NoteFault(E);
+end;
+
+function TSqlObservedPooledTransaction.GetNamedVariablePattern:
+  TSqlNamedVariablePattern;
+begin
+  Result := FInnerTx.NamedVariablePattern;
+end;
+
+function TSqlObservedPooledTransaction.GetState: TSqlTxState;
+begin
+  Result := FInnerTx.State;
+end;
+
+function TSqlObservedPooledTransaction.CreateCommandSet:
+  TSqlCommandSet;
+begin
+  Result := BaseCommands(FInnerTx).CreateCommandSet();
+end;
+
+function TSqlObservedPooledTransaction.CreateCommandSet(
+  const ASavepointName: string): TSqlCommandSet;
+begin
+  Result := BaseCommands(FInnerTx).CreateCommandSet(ASavepointName);
+end;
+
+function TSqlObservedPooledTransaction.CreateCommandSet(
+  const ASavepointName: string;
+  const AOp: TSqlOperation): TSqlCommandSet;
+begin
+  Result := BaseCommands(FInnerTx).CreateCommandSet(ASavepointName,
+    AOp);
+end;
+
+function TSqlObservedPooledTransaction.Prepare(
+  const ASql: string): TSqlStatement;
+begin
+  Result := TSqlObservedCheckoutStatement.Create(FCheckout, Self,
+    ASql, FInnerTx.NamedVariablePattern);
+end;
+
+function TSqlObservedPooledTransaction.PrepareBatch(
+  const ASql: string): TBatchStatement;
+begin
+  Result := TSqlObservedCheckoutBatch.Create(FCheckout, Self, ASql,
+    FInnerTx.NamedVariablePattern);
+end;
+
+function TSqlObservedPooledTransaction.Exec(const ASql: string;
+  const AParams: array of TSqlParam;
+  const AOp: TSqlOperation): TSqlCommandResult;
+var
+  Start: TSqlObservationStart;
+  Scope: TSqlObservedScope;
+begin
+  Start := SqlObservationStart(sooExec, FTarget, FPoolName,
+    SqlObservedOperationName(ASql), 0);
+  Scope := TSqlObservedScope.Create(FObserver, Start);
+  try
+    try
+      Result := FInnerTx.Exec(ASql, AParams, AOp);
+    except
+      on E: Exception do
+      begin
+        NoteFault(E);
+        raise;
+      end;
+    end;
+    Scope.Finish(SqlOkResult(ObsRowsOf(Result), ObsElapsed(Start)));
+  except
+    on E: Exception do
+    begin
+      Scope.Finish(SqlErrorResult(E, ObsElapsed(Start), False));
+      raise;
+    end;
+  end;
+  Scope.Free();
+end;
+
+function TSqlObservedPooledTransaction.Query(const ASql: string;
+  const AParams: array of TSqlParam;
+  const AOp: TSqlOperation): TSqlRowSet;
+var
+  Start: TSqlObservationStart;
+  Scope: TSqlObservedScope;
+  InnerRows: TSqlRowSet;
+begin
+  Result := nil;
+  Start := SqlObservationStart(sooQuery, FTarget, FPoolName,
+    SqlObservedOperationName(ASql), 0);
+  Scope := TSqlObservedScope.Create(FObserver, Start);
+  try
+    try
+      InnerRows := FInnerTx.Query(ASql, AParams, AOp);
+    except
+      on E: Exception do
+      begin
+        NoteFault(E);
+        raise;
+      end;
+    end;
+    Result := TSqlObservedPooledRowSet.Create(InnerRows, Start,
+      FObserver, Scope.ObserverState(), FCheckout, False);
+    Scope.Finish(SqlOkResult(-1, ObsElapsed(Start)));
+  except
+    on E: Exception do
+    begin
+      Scope.Finish(SqlErrorResult(E, ObsElapsed(Start), False));
+      raise;
+    end;
+  end;
+  Scope.Free();
+end;
+
+function TSqlObservedPooledTransaction.Capability(
+  AFactory: TSqlCapabilityFactory): TSqlCapability;
+begin
+  Result := FInnerTx.Capability(AFactory);
+end;
+
+{ A commit or rollback lost to fibre cancellation may still have taken
+  effect, so the outcome is unknown even though the outcome kind
+  reports cancellation. Any other failure marks the checkout faulted. }
+procedure TSqlObservedPooledTransaction.Commit(
+  const AOp: TSqlOperation);
+var
+  Start: TSqlObservationStart;
+  Scope: TSqlObservedScope;
+  Res: TSqlObservationResult;
+begin
+  Start := SqlObservationStart(sooCommit, FTarget, FPoolName, '', 0);
+  Scope := TSqlObservedScope.Create(FObserver, Start);
+  try
+    try
+      FInnerTx.Commit(AOp);
+    except
+      on E: EFiberCancelled do
+      begin
+        NoteFault(E);
+        Res := SqlErrorResult(E, ObsElapsed(Start), False);
+        Res.OutcomeUnknown := True;
+        Scope.Finish(Res);
+        raise;
+      end;
+      on E: Exception do
+      begin
+        NoteFault(E);
+        Scope.Finish(SqlErrorResult(E, ObsElapsed(Start), False));
+        raise;
+      end;
+    end;
+    Scope.Finish(SqlOkResult(-1, ObsElapsed(Start)));
+  except
+    on E: Exception do
+    begin
+      if not Scope.Finished() then
+        Scope.Finish(SqlErrorResult(E, ObsElapsed(Start), False));
+      raise;
+    end;
+  end;
+  Scope.Free();
+end;
+
+procedure TSqlObservedPooledTransaction.Rollback(
+  const AOp: TSqlOperation);
+var
+  Start: TSqlObservationStart;
+  Scope: TSqlObservedScope;
+  Res: TSqlObservationResult;
+begin
+  Start := SqlObservationStart(sooRollback, FTarget, FPoolName, '', 0);
+  Scope := TSqlObservedScope.Create(FObserver, Start);
+  try
+    try
+      FInnerTx.Rollback(AOp);
+    except
+      on E: EFiberCancelled do
+      begin
+        NoteFault(E);
+        Res := SqlErrorResult(E, ObsElapsed(Start), False);
+        Res.OutcomeUnknown := True;
+        Scope.Finish(Res);
+        raise;
+      end;
+      on E: Exception do
+      begin
+        NoteFault(E);
+        Scope.Finish(SqlErrorResult(E, ObsElapsed(Start), False));
+        raise;
+      end;
+    end;
+    Scope.Finish(SqlOkResult(-1, ObsElapsed(Start)));
+  except
+    on E: Exception do
+    begin
+      if not Scope.Finished() then
+        Scope.Finish(SqlErrorResult(E, ObsElapsed(Start), False));
+      raise;
+    end;
+  end;
+  Scope.Free();
+end;
+
+procedure TSqlObservedPooledTransaction.Close;
+begin
+  FInnerTx.Close();
+end;
+
+{ TSqlObservedPoolStatement }
+
+constructor TSqlObservedPoolStatement.Create(APool: TSqlObservedPool;
+  const ASql: string; APattern: TSqlNamedVariablePattern);
+begin
+  inherited Create();
+  FPool := nil;
+  FOwner := nil;
+  if APool = nil then
+  begin
+    FailObserved('observe',
+      'Observed pool statement requires an owning pool');
+    Exit;
+  end;
+  FPool := APool;
+  FOwner := TSqlOwner.Create(NextOwnerId());
+  InitBindings(FOwner, ASql, APattern);
+end;
+
+destructor TSqlObservedPoolStatement.Destroy;
+begin
+  if FOwner <> nil then
+    FOwner.Free();
+  inherited Destroy();
+end;
+
+{ Run one snapshot on an implicit checkout: the sooExec/sooQuery scope
+  covers grant through return, and the checkout wrapper reports the
+  grant/return snapshots. }
+function TSqlObservedPoolStatement.ExecOnImplicit(
+  const ASnap: TSqlStatementSnapshot; const AOp: TSqlOperation):
+  TSqlCommandResult;
+var
+  Checkout: TSqlObservedPooledConnection;
+  InnerStmt: TSqlStatement;
+begin
+  Checkout := FPool.AcquireObserved(AOp, False);
+  try
+    InnerStmt := PrepareInnerForReplay(Checkout.WrappedConnection,
+      ASnap.Sql, ASnap.Pattern);
+    try
+      ReplayObservedBinds(InnerStmt, ASnap);
+      Result := InnerStmt.Exec(AOp);
+    finally
+      InnerStmt.Free();
+    end;
+  finally
+    Checkout.Close();
+    Checkout.Free();
+  end;
+end;
+
+function TSqlObservedPoolStatement.QueryOnImplicit(
+  const ASnap: TSqlStatementSnapshot; const AOp: TSqlOperation;
+  const AStart: TSqlObservationStart;
+  AState: TSqlObserverState): TSqlRowSet;
+var
+  Checkout: TSqlObservedPooledConnection;
+  InnerStmt: TSqlStatement;
+  InnerRows: TSqlRowSet;
+begin
+  Result := nil;
+  Checkout := FPool.AcquireObserved(AOp, False);
+  try
+    InnerStmt := PrepareInnerForReplay(Checkout.WrappedConnection,
+      ASnap.Sql, ASnap.Pattern);
+    try
+      ReplayObservedBinds(InnerStmt, ASnap);
+      InnerRows := InnerStmt.Query(AOp);
+    finally
+      InnerStmt.Free();
+    end;
+  except
+    on E: Exception do
+    begin
+      Checkout.Close();
+      Checkout.Free();
+      raise;
+    end;
+  end;
+  { The wrapper owns the implicit checkout until cursor settlement. }
+  Result := TSqlObservedPooledRowSet.Create(InnerRows, AStart,
+    FPool.Observer(), AState, Checkout, True);
+end;
+
+function TSqlObservedPoolStatement.Exec: TSqlCommandResult;
+begin
+  Result := ExecCore(SqlNoDeadline());
+end;
+
+function TSqlObservedPoolStatement.Exec(
+  const AOp: TSqlOperation): TSqlCommandResult;
+begin
+  Result := ExecCore(AOp);
+end;
+
+function TSqlObservedPoolStatement.ExecCore(
+  const AOp: TSqlOperation): TSqlCommandResult;
+var
+  Start: TSqlObservationStart;
+  Scope: TSqlObservedScope;
+  Snap: TSqlStatementSnapshot;
+begin
+  Snap := Snapshot();
+  Start := SqlObservationStart(sooExec, FPool.ObservationTarget(),
+    FPool.PoolName, SqlObservedOperationName(Snap.Sql), 0);
+  Scope := TSqlObservedScope.Create(FPool.Observer(), Start);
+  try
+    Result := ExecOnImplicit(Snap, AOp);
+    Scope.Finish(SqlOkResult(ObsRowsOf(Result), ObsElapsed(Start)));
+  except
+    on E: Exception do
+    begin
+      Scope.Finish(SqlErrorResult(E, ObsElapsed(Start), False));
+      raise;
+    end;
+  end;
+  Scope.Free();
+end;
+
+function TSqlObservedPoolStatement.Query: TSqlRowSet;
+begin
+  Result := QueryCore(SqlNoDeadline());
+end;
+
+function TSqlObservedPoolStatement.Query(
+  const AOp: TSqlOperation): TSqlRowSet;
+begin
+  Result := QueryCore(AOp);
+end;
+
+function TSqlObservedPoolStatement.QueryCore(
+  const AOp: TSqlOperation): TSqlRowSet;
+var
+  Snap: TSqlStatementSnapshot;
+  Start: TSqlObservationStart;
+  Scope: TSqlObservedScope;
+begin
+  Result := nil;
+  Snap := Snapshot();
+  Start := SqlObservationStart(sooQuery, FPool.ObservationTarget(),
+    FPool.PoolName, SqlObservedOperationName(Snap.Sql), 0);
+  Scope := TSqlObservedScope.Create(FPool.Observer(), Start);
+  try
+    Result := QueryOnImplicit(Snap, AOp, Start,
+      Scope.ObserverState());
+    Scope.Finish(SqlOkResult(-1, ObsElapsed(Start)));
+  except
+    on E: Exception do
+    begin
+      Scope.Finish(SqlErrorResult(E, ObsElapsed(Start), False));
+      raise;
+    end;
+  end;
+  Scope.Free();
+end;
+
+{ TSqlObservedPoolBatch }
+
+constructor TSqlObservedPoolBatch.Create(APool: TSqlObservedPool;
+  const ASql: string; APattern: TSqlNamedVariablePattern);
+begin
+  inherited Create();
+  FPool := nil;
+  FOwner := nil;
+  if APool = nil then
+  begin
+    FailObserved('observe',
+      'Observed pool batch requires an owning pool');
+    Exit;
+  end;
+  FPool := APool;
+  FOwner := TSqlOwner.Create(NextOwnerId());
+  InitBindings(FOwner, ASql, APattern);
+end;
+
+destructor TSqlObservedPoolBatch.Destroy;
+begin
+  if FOwner <> nil then
+    FOwner.Free();
+  inherited Destroy();
+end;
+
+function TSqlObservedPoolBatch.Exec: TSqlCommandResults;
+begin
+  Result := RunCore(SqlNoDeadline());
+end;
+
+function TSqlObservedPoolBatch.Exec(
+  const AOp: TSqlOperation): TSqlCommandResults;
+begin
+  Result := RunCore(AOp);
+end;
+
+function TSqlObservedPoolBatch.RunCore(
+  const AOp: TSqlOperation): TSqlCommandResults;
+var
+  Start: TSqlObservationStart;
+  Scope: TSqlObservedScope;
+  Entries: TSqlStatementSnapshotArray;
+  Checkout: TSqlObservedPooledConnection;
+  InnerBatch: TBatchStatement;
+  I: Int;
+begin
+  Result := nil;
+  Entries := DetachQueue();
+  if Length(Entries) = 0 then
+    Start := SqlObservationStart(sooBatch, FPool.ObservationTarget(),
+      FPool.PoolName, '', 0)
+  else
+    Start := SqlObservationStart(sooBatch, FPool.ObservationTarget(),
+      FPool.PoolName,
+      SqlObservedOperationName(Entries[0].Sql), Length(Entries));
+  Scope := TSqlObservedScope.Create(FPool.Observer(), Start);
+  try
+    Checkout := FPool.AcquireObserved(AOp, False);
+    try
+      if Length(Entries) = 0 then
+        InnerBatch := PrepareInnerBatchForReplay(
+          Checkout.WrappedConnection, Snapshot().Sql,
+          Snapshot().Pattern)
+      else
+        InnerBatch := PrepareInnerBatchForReplay(
+          Checkout.WrappedConnection, Entries[0].Sql,
+          Entries[0].Pattern);
+      try
+        for I := 0 to High(Entries) do
+        begin
+          ReplayObservedBinds(InnerBatch, Entries[I]);
+          InnerBatch.AddBatch();
+        end;
+        Result := InnerBatch.Exec(AOp);
+      finally
+        InnerBatch.Free();
+      end;
+    finally
+      Checkout.Close();
+      Checkout.Free();
+    end;
+    Scope.Finish(SqlOkResult(-1, ObsElapsed(Start)));
+  except
+    on E: Exception do
+    begin
+      Scope.Finish(SqlErrorResult(E, ObsElapsed(Start), False));
+      raise;
+    end;
+  end;
+  Scope.Free();
+end;
+
+{ TSqlObservedCheckoutStatement }
+
+constructor TSqlObservedCheckoutStatement.Create(
+  ACheckout: TSqlObservedPooledConnection;
+  ATx: TSqlObservedPooledTransaction; const ASql: string;
+  APattern: TSqlNamedVariablePattern);
+begin
+  inherited Create();
+  FCheckout := nil;
+  FTx := nil;
+  FOwner := nil;
+  if ACheckout = nil then
+  begin
+    FailObserved('observe',
+      'Observed checkout statement requires a checkout');
+    Exit;
+  end;
+  FCheckout := ACheckout;
+  FTx := ATx;
+  FOwner := TSqlOwner.Create(NextOwnerId());
+  InitBindings(FOwner, ASql, APattern);
+end;
+
+destructor TSqlObservedCheckoutStatement.Destroy;
+begin
+  if FOwner <> nil then
+    FOwner.Free();
+  inherited Destroy();
+end;
+
+function TSqlObservedCheckoutStatement.ExecOnHandle(
+  const ASnap: TSqlStatementSnapshot; const AOp: TSqlOperation):
+  TSqlCommandResult;
+var
+  InnerStmt: TSqlStatement;
+begin
+  if FTx <> nil then
+  begin
+    InnerStmt := FTx.WrappedTransaction.Prepare(ASnap.Sql);
+    try
+      ReplayObservedBinds(InnerStmt, ASnap);
+      Result := InnerStmt.Exec(AOp);
+    finally
+      InnerStmt.Free();
+    end;
+  end
+  else
+  begin
+    InnerStmt := PrepareInnerForReplay(FCheckout.WrappedConnection,
+      ASnap.Sql, ASnap.Pattern);
+    try
+      ReplayObservedBinds(InnerStmt, ASnap);
+      Result := InnerStmt.Exec(AOp);
+    finally
+      InnerStmt.Free();
+    end;
+  end;
+end;
+
+function TSqlObservedCheckoutStatement.QueryOnHandle(
+  const ASnap: TSqlStatementSnapshot; const AOp: TSqlOperation;
+  const AStart: TSqlObservationStart;
+  AState: TSqlObserverState): TSqlRowSet;
+var
+  InnerStmt: TSqlStatement;
+  InnerRows: TSqlRowSet;
+begin
+  Result := nil;
+  if FTx <> nil then
+  begin
+    InnerStmt := FTx.WrappedTransaction.Prepare(ASnap.Sql);
+    try
+      ReplayObservedBinds(InnerStmt, ASnap);
+      InnerRows := InnerStmt.Query(AOp);
+    finally
+      InnerStmt.Free();
+    end;
+  end
+  else
+  begin
+    InnerStmt := PrepareInnerForReplay(FCheckout.WrappedConnection,
+      ASnap.Sql, ASnap.Pattern);
+    try
+      ReplayObservedBinds(InnerStmt, ASnap);
+      InnerRows := InnerStmt.Query(AOp);
+    finally
+      InnerStmt.Free();
+    end;
+  end;
+  Result := TSqlObservedPooledRowSet.Create(InnerRows, AStart,
+    FCheckout.Observer(), AState, FCheckout, False);
+end;
+
+function TSqlObservedCheckoutStatement.Exec: TSqlCommandResult;
+begin
+  Result := ExecCore(SqlNoDeadline());
+end;
+
+function TSqlObservedCheckoutStatement.Exec(
+  const AOp: TSqlOperation): TSqlCommandResult;
+begin
+  Result := ExecCore(AOp);
+end;
+
+function TSqlObservedCheckoutStatement.ExecCore(
+  const AOp: TSqlOperation): TSqlCommandResult;
+var
+  Start: TSqlObservationStart;
+  Scope: TSqlObservedScope;
+  Snap: TSqlStatementSnapshot;
+begin
+  Snap := Snapshot();
+  Start := SqlObservationStart(sooExec, FCheckout.ObservationTarget(),
+    FCheckout.FPoolback.PoolName, SqlObservedOperationName(Snap.Sql),
+    0);
+  Scope := TSqlObservedScope.Create(FCheckout.Observer(), Start);
+  try
+    try
+      Result := ExecOnHandle(Snap, AOp);
+    except
+      on E: Exception do
+      begin
+        FCheckout.NoteFault(E);
+        raise;
+      end;
+    end;
+    Scope.Finish(SqlOkResult(ObsRowsOf(Result), ObsElapsed(Start)));
+  except
+    on E: Exception do
+    begin
+      Scope.Finish(SqlErrorResult(E, ObsElapsed(Start), False));
+      raise;
+    end;
+  end;
+  Scope.Free();
+end;
+
+function TSqlObservedCheckoutStatement.Query: TSqlRowSet;
+begin
+  Result := QueryCore(SqlNoDeadline());
+end;
+
+function TSqlObservedCheckoutStatement.Query(
+  const AOp: TSqlOperation): TSqlRowSet;
+begin
+  Result := QueryCore(AOp);
+end;
+
+function TSqlObservedCheckoutStatement.QueryCore(
+  const AOp: TSqlOperation): TSqlRowSet;
+var
+  Snap: TSqlStatementSnapshot;
+  Start: TSqlObservationStart;
+  Scope: TSqlObservedScope;
+begin
+  Result := nil;
+  Snap := Snapshot();
+  Start := SqlObservationStart(sooQuery, FCheckout.ObservationTarget(),
+    FCheckout.FPoolback.PoolName,
+    SqlObservedOperationName(Snap.Sql), 0);
+  Scope := TSqlObservedScope.Create(FCheckout.Observer(), Start);
+  try
+    try
+      Result := QueryOnHandle(Snap, AOp, Start,
+        Scope.ObserverState());
+    except
+      on E: Exception do
+      begin
+        FCheckout.NoteFault(E);
+        raise;
+      end;
+    end;
+    Scope.Finish(SqlOkResult(-1, ObsElapsed(Start)));
+  except
+    on E: Exception do
+    begin
+      Scope.Finish(SqlErrorResult(E, ObsElapsed(Start), False));
+      raise;
+    end;
+  end;
+  Scope.Free();
+end;
+
+{ TSqlObservedCheckoutBatch }
+
+constructor TSqlObservedCheckoutBatch.Create(
+  ACheckout: TSqlObservedPooledConnection;
+  ATx: TSqlObservedPooledTransaction; const ASql: string;
+  APattern: TSqlNamedVariablePattern);
+begin
+  inherited Create();
+  FCheckout := nil;
+  FTx := nil;
+  FOwner := nil;
+  if ACheckout = nil then
+  begin
+    FailObserved('observe',
+      'Observed checkout batch requires a checkout');
+    Exit;
+  end;
+  FCheckout := ACheckout;
+  FTx := ATx;
+  FOwner := TSqlOwner.Create(NextOwnerId());
+  InitBindings(FOwner, ASql, APattern);
+end;
+
+destructor TSqlObservedCheckoutBatch.Destroy;
+begin
+  if FOwner <> nil then
+    FOwner.Free();
+  inherited Destroy();
+end;
+
+function TSqlObservedCheckoutBatch.Exec: TSqlCommandResults;
+begin
+  Result := RunCore(SqlNoDeadline());
+end;
+
+function TSqlObservedCheckoutBatch.Exec(
+  const AOp: TSqlOperation): TSqlCommandResults;
+begin
+  Result := RunCore(AOp);
+end;
+
+function TSqlObservedCheckoutBatch.RunCore(
+  const AOp: TSqlOperation): TSqlCommandResults;
+var
+  Start: TSqlObservationStart;
+  Scope: TSqlObservedScope;
+  Entries: TSqlStatementSnapshotArray;
+  InnerBatch: TBatchStatement;
+  I: Int;
+begin
+  Result := nil;
+  Entries := DetachQueue();
+  if Length(Entries) = 0 then
+    Start := SqlObservationStart(sooBatch,
+      FCheckout.ObservationTarget(), FCheckout.FPoolback.PoolName, '',
+      0)
+  else
+    Start := SqlObservationStart(sooBatch,
+      FCheckout.ObservationTarget(), FCheckout.FPoolback.PoolName,
+      SqlObservedOperationName(Entries[0].Sql), Length(Entries));
+  Scope := TSqlObservedScope.Create(FCheckout.Observer(), Start);
+  try
+    try
+      if FTx <> nil then
+      begin
+        if Length(Entries) = 0 then
+          InnerBatch := FTx.WrappedTransaction.PrepareBatch(
+            Snapshot().Sql)
+        else
+          InnerBatch := FTx.WrappedTransaction.PrepareBatch(
+            Entries[0].Sql);
+      end
+      else if Length(Entries) = 0 then
+        InnerBatch := PrepareInnerBatchForReplay(
+          FCheckout.WrappedConnection, Snapshot().Sql,
+          Snapshot().Pattern)
+      else
+        InnerBatch := PrepareInnerBatchForReplay(
+          FCheckout.WrappedConnection, Entries[0].Sql,
+          Entries[0].Pattern);
+      try
+        for I := 0 to High(Entries) do
+        begin
+          ReplayObservedBinds(InnerBatch, Entries[I]);
+          InnerBatch.AddBatch();
+        end;
+        Result := InnerBatch.Exec(AOp);
+      finally
+        InnerBatch.Free();
+      end;
+    except
+      on E: Exception do
+      begin
+        FCheckout.NoteFault(E);
+        raise;
+      end;
+    end;
+    Scope.Finish(SqlOkResult(-1, ObsElapsed(Start)));
+  except
+    on E: Exception do
+    begin
+      Scope.Finish(SqlErrorResult(E, ObsElapsed(Start), False));
+      raise;
+    end;
+  end;
+  Scope.Free();
 end;
 
 function SqlConnectObserved(AConnector: TSqlConnector;
@@ -1164,6 +2950,270 @@ begin
   end;
   Pool := TSqlPool.Create(AConnector, AOptions);
   Result := TSqlObservedPool.Create(Pool, AObserver, ATarget, APoolName);
+end;
+
+{ TSqlObservedCursorRowSet }
+
+constructor TSqlObservedCursorRowSet.Create(AInner: TSqlRowSet;
+  const AQuery: TSqlObservationStart; AObserver: TSqlObserver;
+  AQueryState: TSqlObserverState);
+begin
+  inherited Create();
+  FInner := nil;
+  FObserver := nil;
+  if AInner = nil then
+  begin
+    FailObserved('observe',
+      'Observed cursor requires a wrapped row set');
+    Exit;
+  end;
+  if AObserver = nil then
+  begin
+    FailObserved('observe',
+      'Observed cursor requires a non-nil observer');
+    Exit;
+  end;
+  FInner := AInner;
+  FObserver := AObserver;
+  FQuery := AQuery;
+  FQueryState := AQueryState;
+  FHandoffNs := MonotonicNowNs();
+  FRows := 0;
+  FTerminal := False;
+  FEnumIssued := False;
+end;
+
+destructor TSqlObservedCursorRowSet.Destroy;
+begin
+  try
+    NoteAbandon();
+  except
+    on E: Exception do
+      ;
+  end;
+  if FInner <> nil then
+    FInner.Free();
+  inherited Destroy();
+end;
+
+function TSqlObservedCursorRowSet.CursorElapsed: Int64;
+begin
+  Result := MonotonicNowNs() - FHandoffNs;
+  if Result < 0 then
+    Result := 0;
+end;
+
+procedure TSqlObservedCursorRowSet.EmitTerminal(
+  const AResult: TSqlCursorResult);
+begin
+  if FTerminal then
+    Exit;
+  FTerminal := True;
+  try
+    SqlEmitCursor(FObserver, FQuery, AResult, FQueryState);
+  finally
+    try
+      ReleaseOwnership();
+    except
+      on E: Exception do
+        ;
+    end;
+  end;
+end;
+
+procedure TSqlObservedCursorRowSet.NoteEof;
+var
+  Res: TSqlCursorResult;
+begin
+  if FTerminal then
+    Exit;
+  Res.Completion := SqlOkResult(-1, CursorElapsed());
+  Res.RowsDelivered := FRows;
+  Res.FullyConsumed := True;
+  EmitTerminal(Res);
+end;
+
+procedure TSqlObservedCursorRowSet.NoteEarlyClose;
+var
+  Res: TSqlCursorResult;
+begin
+  if FTerminal then
+    Exit;
+  Res.Completion := SqlOkResult(-1, CursorElapsed());
+  Res.RowsDelivered := FRows;
+  Res.FullyConsumed := False;
+  EmitTerminal(Res);
+end;
+
+procedure TSqlObservedCursorRowSet.NoteAbandon;
+var
+  Res: TSqlCursorResult;
+begin
+  if FTerminal then
+    Exit;
+  Res.Completion.Outcome := sooFailed;
+  Res.Completion.ElapsedNs := CursorElapsed();
+  Res.Completion.ErrorType := 'TSqlObservedCursorRowSet';
+  Res.Completion.SqlState := '';
+  Res.Completion.OutcomeUnknown := True;
+  Res.Completion.RowsAffected := -1;
+  Res.Completion.PoolWaitTimedOut := False;
+  Res.RowsDelivered := FRows;
+  Res.FullyConsumed := False;
+  EmitTerminal(Res);
+end;
+
+procedure TSqlObservedCursorRowSet.NoteFailure(E: Exception);
+var
+  Res: TSqlCursorResult;
+begin
+  if FTerminal then
+    Exit;
+  Res.Completion := SqlErrorResult(E, CursorElapsed(), False);
+  Res.RowsDelivered := FRows;
+  Res.FullyConsumed := False;
+  EmitTerminal(Res);
+end;
+
+procedure TSqlObservedCursorRowSet.ReleaseOwnership;
+begin
+end;
+
+function TSqlObservedCursorRowSet.GetColumns: TSqlColumnArray;
+begin
+  Result := FInner.GetColumns();
+end;
+
+procedure TSqlObservedCursorRowSet.DoClose;
+begin
+  try
+    if FInner <> nil then
+      FInner.Close();
+  finally
+    NoteEarlyClose();
+  end;
+end;
+
+function TSqlObservedCursorRowSet.GetEnumerator: TSqlRowEnumerator;
+begin
+  if FEnumIssued then
+    raise ESqlStateError.Create(
+      'Row set is single-pass: a second enumerator is not allowed',
+      'blaise-sql', 'enumerate', '', 0, sdRetire);
+  if FTerminal then
+    raise ESqlStateError.Create(
+      'Row set is closed: no further iteration is possible',
+      'blaise-sql', 'enumerate', '', 0, sdRetire);
+  Result := TSqlObservedCursorEnumerator.Create(Self,
+    FInner.GetEnumerator());
+  FEnumIssued := True;
+end;
+
+function TSqlObservedCursorRowSet.ColumnCount: Int;
+begin
+  Result := FInner.ColumnCount();
+end;
+
+function TSqlObservedCursorRowSet.Column(
+  AIndex: Int): TSqlColumn;
+begin
+  Result := FInner.Column(AIndex);
+end;
+
+{ TSqlObservedCursorEnumerator }
+
+constructor TSqlObservedCursorEnumerator.Create(
+  AOwner: TSqlObservedCursorRowSet; AInner: TSqlRowEnumerator);
+begin
+  inherited Create();
+  FOwner := nil;
+  FInner := nil;
+  if AOwner = nil then
+  begin
+    FailObserved('observe',
+      'Observed enumerator requires an owning row set');
+    Exit;
+  end;
+  if AInner = nil then
+  begin
+    FailObserved('observe',
+      'Observed enumerator requires a wrapped enumerator');
+    Exit;
+  end;
+  FOwner := AOwner;
+  FInner := AInner;
+end;
+
+destructor TSqlObservedCursorEnumerator.Destroy;
+begin
+  if FInner <> nil then
+    FInner.Free();
+  inherited Destroy();
+end;
+
+function TSqlObservedCursorEnumerator.MoveNext: Boolean;
+begin
+  if FOwner.FTerminal then
+  begin
+    Result := False;
+    Exit;
+  end;
+  try
+    Result := FInner.MoveNext();
+  except
+    on E: Exception do
+    begin
+      FOwner.NoteFailure(E);
+      raise;
+    end;
+  end;
+  if Result then
+    FOwner.FRows := FOwner.FRows + 1
+  else
+    FOwner.NoteEof();
+end;
+
+function TSqlObservedCursorEnumerator.GetCurrent: TSqlRow;
+begin
+  Result := FInner.GetCurrent();
+end;
+
+{ TSqlObservedPooledRowSet }
+
+constructor TSqlObservedPooledRowSet.Create(AInner: TSqlRowSet;
+  const AQuery: TSqlObservationStart; AObserver: TSqlObserver;
+  AQueryState: TSqlObserverState;
+  ACheckout: TSqlObservedPooledConnection; AOwnsCheckout: Boolean);
+begin
+  FCheckout := nil;
+  FOwnsCheckout := False;
+  inherited Create(AInner, AQuery, AObserver, AQueryState);
+  if ACheckout = nil then
+  begin
+    FailObserved('observe',
+      'Observed pooled row set requires a checkout');
+    Exit;
+  end;
+  FCheckout := ACheckout;
+  FOwnsCheckout := AOwnsCheckout;
+end;
+
+{ On the pool convenience path the wrapper owns the implicit checkout
+  and returns it here. On the explicit path the inner row set already
+  settled the inner checkout for reuse; the observed checkout stays
+  open for the caller, who closes it. }
+procedure TSqlObservedPooledRowSet.ReleaseOwnership;
+begin
+  if FCheckout = nil then
+    Exit;
+  if not FOwnsCheckout then
+    Exit;
+  try
+    FCheckout.Close();
+  finally
+    FCheckout.Free();
+    FCheckout := nil;
+  end;
 end;
 
 { TSqlRecordingObserver }

@@ -1,0 +1,34 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<project>
+  <name>p3-observed-pool-consumer</name>
+  <version>1.0.0</version>
+  <description>POST-O3 probe: external observed-pool proof over the installed blaise-sql package. Exercises acquisition, checkout exec, transactions, explicit and convenience queries, prepared and batch replay, and drain through the cached interface.</description>
+
+  <build>
+    <mainSource>poolobserved.pas</mainSource>
+    <executableName>poolobserved</executableName>
+  </build>
+
+  <profiles>
+    <profile>
+      <id>debug</id>
+      <defines>
+        <define>DEBUG</define>
+      </defines>
+    </profile>
+    <profile>
+      <id>release</id>
+      <defines>
+        <define>RELEASE</define>
+      </defines>
+    </profile>
+  </profiles>
+
+  <dependencies>
+    <dependency>
+      <name>blaise-sql</name>
+      <version>0.1.0-SNAPSHOT</version>
+    </dependency>
+  </dependencies>
+
+</project>
