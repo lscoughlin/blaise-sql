@@ -128,16 +128,20 @@ end;
 
 procedure TO3PoolObservationTests.TestOperationNames;
 begin
+  { POST-O6: the O3 merge kept the O2 allowlist and body, so this
+    suite asserts the kept contract (also pinned by
+    TO2ObservedDirectTests.TestOperationName): leading comments and
+    WITH stay empty. }
   AssertEquals('select', 'SELECT',
     SqlObservedOperationName('select 1'));
-  AssertEquals('leading comment', 'SELECT',
+  AssertEquals('leading comment stays empty', '',
     SqlObservedOperationName('-- pick one' + Chr(10) +
       'select 1'));
-  AssertEquals('block comment', 'INSERT',
+  AssertEquals('block comment stays empty', '',
     SqlObservedOperationName('/* bulk */ insert into t values (1)'));
   AssertEquals('lowercase update', 'UPDATE',
     SqlObservedOperationName('  update t set a = 1'));
-  AssertEquals('with', 'WITH',
+  AssertEquals('with stays empty', '',
     SqlObservedOperationName('with x as (select 1) select * from x'));
   AssertEquals('string literal first', '',
     SqlObservedOperationName('''select'''));
