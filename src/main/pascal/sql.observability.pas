@@ -24,11 +24,11 @@
   - POST-O2 (landed): event emission on the observed direct
     connection, its statements, batches and transactions, plus the
     shared observed cursor handoff in this unit (SqlWrapObservedRowSet).
-    The observed CreateCommandSet overrides still forward to the
-    retained ordinary handle; POST-O4 replaces those one-liners with
-    its factory call.
-  - POST-O3 adds pool state snapshots, checkout inheritance and the
-    observed pooled-query path on top of the O2 handoff.
+  - POST-O3 (landed, converged in POST-O6): pool state snapshots,
+    checkout inheritance and the observed pooled-query path on top
+    of the O2 handoff. The interim cursor/pooled pair is gone; the
+    pooled row set derives from the shared TSqlObservedRowSet and
+    only adds checkout ownership.
   - POST-O4 (landed below) owns the observed command-set factory
     in this unit; the CreateCommandSet overrides route through
     the base-typed receiver so the factory lands without touching
@@ -151,13 +151,6 @@ function SqlObservationStart(AOperation: TSqlObservedOperation;
   cannot name them. Batch entries name the batch only when every entry
   agrees; pass the empty string for mixed batches. }
 function SqlObservedOperationName(const ASql: string): string;
-
-{ POST-O3 interim for the POST-O2 handoff shape: wrap an ordinary row
-  set in the observed cursor row set above. POST-O2 owns the final
-  shared handoff; converge there at merge. }
-function SqlWrapObservedCursor(AInner: TSqlRowSet;
-  const AQuery: TSqlObservationStart; AObserver: TSqlObserver;
-  AQueryState: TSqlObserverState): TSqlRowSet;
 
 { Result builders. A successful execution carries its affected-row
   count; every error mapping carries -1 (unavailable) and the caller
@@ -324,7 +317,8 @@ type
     duration runs from this handoff, not from the query start. The
     query state is retained until that terminal callback. An already
     observed row set passes through unwrapped so a path can never emit
-    twice. POST-O3 calls this from the observed pooled-query path. }
+    twice. The observed pooled-query path constructs the pooled
+    subclass below, which is this handoff plus checkout ownership. }
 function SqlWrapObservedRowSet(AObserver: TSqlObserver;
   const AQuery: TSqlObservationStart; AQueryState: TSqlObserverState;
   ARowSet: TSqlRowSet): TSqlRowSet;
@@ -348,6 +342,10 @@ type
     FTerminal: Boolean;
     procedure FireTerminal(AFullyConsumed: Boolean;
       const ACompletion: TSqlObservationResult);
+  protected
+    { Hook after the terminal cursor callback: the base is a no-op;
+      the pooled subclass returns the implicit checkout here. }
+    procedure ReleaseOwnership; virtual;
   public
     constructor Create(AInner: TSqlRowSet; AObserver: TSqlObserver;
       const AQuery: TSqlObservationStart;
@@ -655,61 +653,13 @@ type
       override;
   end;
 
-  { Observed cursor row set: POST-O3 interim for the POST-O2 handoff
-    shape. Forwards every call to the ordinary row set, counts rows
-    delivered to the enumerator and emits exactly one terminal
-    CursorFinished at clean EOF, early close, destruction, or a
-    terminal fetch/decode/finish failure. Retains the query state
-    until that terminal callback. POST-O2 owns the final shared
-    handoff; converge there at merge. }
-  TSqlObservedCursorRowSet = class(TSqlRowSet)
-  private
-    FInner: TSqlRowSet;
-    FObserver: TSqlObserver;
-    FQuery: TSqlObservationStart;
-    FQueryState: TSqlObserverState;
-    FHandoffNs: Int64;
-    FRows: Int64;
-    FTerminal: Boolean;
-    FEnumIssued: Boolean;
-    function CursorElapsed: Int64;
-    procedure EmitTerminal(const AResult: TSqlCursorResult);
-    procedure NoteEof;
-    procedure NoteEarlyClose;
-    procedure NoteAbandon;
-    procedure NoteFailure(E: Exception);
-  protected
-    procedure ReleaseOwnership; virtual;
-  public
-    constructor Create(AInner: TSqlRowSet;
-      const AQuery: TSqlObservationStart; AObserver: TSqlObserver;
-      AQueryState: TSqlObserverState);
-    destructor Destroy; override;
-    function GetColumns: TSqlColumnArray; override;
-    procedure DoClose; override;
-    function GetEnumerator: TSqlRowEnumerator; override;
-    function ColumnCount: Int; override;
-    function Column(AIndex: Int): TSqlColumn; override;
-    property WrappedRowSet: TSqlRowSet read FInner;
-  end;
-
-  TSqlObservedCursorEnumerator = class(TSqlRowEnumerator)
-  private
-    FOwner: TSqlObservedCursorRowSet;
-    FInner: TSqlRowEnumerator;
-  public
-    constructor Create(AOwner: TSqlObservedCursorRowSet;
-      AInner: TSqlRowEnumerator);
-    destructor Destroy; override;
-    function MoveNext: Boolean; override;
-    function GetCurrent: TSqlRow; override;
-  end;
-
-  { Pooled-query row set: the cursor wrapper above plus ownership of
-    the implicit checkout until cursor settlement. The terminal
-    callback runs first, then the checkout is closed (and freed when
-    the pool convenience path owns it). }
-  TSqlObservedPooledRowSet = class(TSqlObservedCursorRowSet)
+  { Pooled-query row set: the shared observed row set above plus
+    ownership of the implicit checkout until cursor settlement.
+    Converged in POST-O6 onto the POST-O2 handoff: one cursor
+    implementation for direct and pool paths. The terminal callback
+    runs first, then the checkout is closed (and freed when the pool
+    convenience path owns it). }
+  TSqlObservedPooledRowSet = class(TSqlObservedRowSet)
   private
     FCheckout: TSqlObservedPooledConnection;
     FOwnsCheckout: Boolean;
@@ -1223,25 +1173,29 @@ begin
   Result := FConn.Capability(AFactory);
 end;
 
-{ POST-O4 hook: these overrides call the O4 command-set factory with
-  the retained ordinary owner handle once it lands. Until then they
-  forward to the ordinary owner, preserving behavior. }
+{ POST-O6: these overrides route the retained ordinary owner handle
+  through the O4 command-set factory, capturing the observer. }
 function TSqlObservedConnection.CreateCommandSet: TSqlCommandSet;
 begin
-  Result := BaseCommands(FConn).CreateCommandSet();
+  Result := NewObservedCommandSet(
+    BaseCommands(FConn).CreateCommandSet(), FObserver, FTarget, '');
 end;
 
 function TSqlObservedConnection.CreateCommandSet(
   const ASavepointName: string): TSqlCommandSet;
 begin
-  Result := BaseCommands(FConn).CreateCommandSet(ASavepointName);
+  Result := NewObservedCommandSet(
+    BaseCommands(FConn).CreateCommandSet(ASavepointName), FObserver,
+    FTarget, '');
 end;
 
 function TSqlObservedConnection.CreateCommandSet(
   const ASavepointName: string;
   const AOp: TSqlOperation): TSqlCommandSet;
 begin
-  Result := BaseCommands(FConn).CreateCommandSet(ASavepointName, AOp);
+  Result := NewObservedCommandSet(
+    BaseCommands(FConn).CreateCommandSet(ASavepointName, AOp),
+    FObserver, FTarget, '');
 end;
 
 function TSqlObservedConnection.Prepare(
@@ -1470,14 +1424,6 @@ begin
     else
       I := I + 1;
   end;
-end;
-
-function SqlWrapObservedCursor(AInner: TSqlRowSet;
-  const AQuery: TSqlObservationStart; AObserver: TSqlObserver;
-  AQueryState: TSqlObserverState): TSqlRowSet;
-begin
-  Result := TSqlObservedCursorRowSet.Create(AInner, AQuery, AObserver,
-    AQueryState);
 end;
 
 { Replay one snapshot's bindings onto a fresh inner statement through
@@ -1718,25 +1664,30 @@ begin
   Result := AcquireObserved(AOp, True);
 end;
 
-{ Command-set routing stays on the ordinary factory until POST-O4
-  lands its observed set factory in this unit; the override one-liners
-  then call it with the retained ordinary handle. }
+{ POST-O6: these overrides route the retained ordinary owner handle
+  through the O4 command-set factory, capturing the observer. }
 function TSqlObservedPool.CreateCommandSet: TSqlCommandSet;
 begin
-  Result := BaseCommands(FPool).CreateCommandSet();
+  Result := NewObservedCommandSet(
+    BaseCommands(FPool).CreateCommandSet(), FObserver, FTarget,
+    FPoolName);
 end;
 
 function TSqlObservedPool.CreateCommandSet(
   const ASavepointName: string): TSqlCommandSet;
 begin
-  Result := BaseCommands(FPool).CreateCommandSet(ASavepointName);
+  Result := NewObservedCommandSet(
+    BaseCommands(FPool).CreateCommandSet(ASavepointName), FObserver,
+    FTarget, FPoolName);
 end;
 
 function TSqlObservedPool.CreateCommandSet(
   const ASavepointName: string;
   const AOp: TSqlOperation): TSqlCommandSet;
 begin
-  Result := BaseCommands(FPool).CreateCommandSet(ASavepointName, AOp);
+  Result := NewObservedCommandSet(
+    BaseCommands(FPool).CreateCommandSet(ASavepointName, AOp),
+    FObserver, FTarget, FPoolName);
 end;
 
 function TSqlObservedPool.Prepare(const ASql: string): TSqlStatement;
@@ -2061,24 +2012,30 @@ begin
   Result := FInner.Capability(AFactory);
 end;
 
-{ Command-set routing stays on the ordinary factory until POST-O4
-  lands its observed set factory in this unit. }
+{ POST-O6: these overrides route the retained ordinary owner handle
+  through the O4 command-set factory, capturing the observer. }
 function TSqlObservedPooledConnection.CreateCommandSet: TSqlCommandSet;
 begin
-  Result := BaseCommands(FInner).CreateCommandSet();
+  Result := NewObservedCommandSet(
+    BaseCommands(FInner).CreateCommandSet(), FObserver, FTarget,
+    FPoolName);
 end;
 
 function TSqlObservedPooledConnection.CreateCommandSet(
   const ASavepointName: string): TSqlCommandSet;
 begin
-  Result := BaseCommands(FInner).CreateCommandSet(ASavepointName);
+  Result := NewObservedCommandSet(
+    BaseCommands(FInner).CreateCommandSet(ASavepointName), FObserver,
+    FTarget, FPoolName);
 end;
 
 function TSqlObservedPooledConnection.CreateCommandSet(
   const ASavepointName: string;
   const AOp: TSqlOperation): TSqlCommandSet;
 begin
-  Result := BaseCommands(FInner).CreateCommandSet(ASavepointName, AOp);
+  Result := NewObservedCommandSet(
+    BaseCommands(FInner).CreateCommandSet(ASavepointName, AOp),
+    FObserver, FTarget, FPoolName);
 end;
 
 function TSqlObservedPooledConnection.Prepare(
@@ -2220,24 +2177,31 @@ begin
   Result := FInnerTx.State;
 end;
 
+{ POST-O6: these overrides route the retained ordinary owner handle
+  through the O4 command-set factory, capturing the observer. }
 function TSqlObservedPooledTransaction.CreateCommandSet:
   TSqlCommandSet;
 begin
-  Result := BaseCommands(FInnerTx).CreateCommandSet();
+  Result := NewObservedCommandSet(
+    BaseCommands(FInnerTx).CreateCommandSet(), FObserver, FTarget,
+    FPoolName);
 end;
 
 function TSqlObservedPooledTransaction.CreateCommandSet(
   const ASavepointName: string): TSqlCommandSet;
 begin
-  Result := BaseCommands(FInnerTx).CreateCommandSet(ASavepointName);
+  Result := NewObservedCommandSet(
+    BaseCommands(FInnerTx).CreateCommandSet(ASavepointName),
+    FObserver, FTarget, FPoolName);
 end;
 
 function TSqlObservedPooledTransaction.CreateCommandSet(
   const ASavepointName: string;
   const AOp: TSqlOperation): TSqlCommandSet;
 begin
-  Result := BaseCommands(FInnerTx).CreateCommandSet(ASavepointName,
-    AOp);
+  Result := NewObservedCommandSet(
+    BaseCommands(FInnerTx).CreateCommandSet(ASavepointName, AOp),
+    FObserver, FTarget, FPoolName);
 end;
 
 function TSqlObservedPooledTransaction.Prepare(
@@ -3163,232 +3127,6 @@ begin
   Result := TSqlObservedPool.Create(Pool, AObserver, ATarget, APoolName);
 end;
 
-{ TSqlObservedCursorRowSet }
-
-constructor TSqlObservedCursorRowSet.Create(AInner: TSqlRowSet;
-  const AQuery: TSqlObservationStart; AObserver: TSqlObserver;
-  AQueryState: TSqlObserverState);
-begin
-  inherited Create();
-  FInner := nil;
-  FObserver := nil;
-  if AInner = nil then
-  begin
-    FailObserved('observe',
-      'Observed cursor requires a wrapped row set');
-    Exit;
-  end;
-  if AObserver = nil then
-  begin
-    FailObserved('observe',
-      'Observed cursor requires a non-nil observer');
-    Exit;
-  end;
-  FInner := AInner;
-  FObserver := AObserver;
-  FQuery := AQuery;
-  FQueryState := AQueryState;
-  FHandoffNs := MonotonicNowNs();
-  FRows := 0;
-  FTerminal := False;
-  FEnumIssued := False;
-end;
-
-destructor TSqlObservedCursorRowSet.Destroy;
-begin
-  try
-    NoteAbandon();
-  except
-    on E: Exception do
-      ;
-  end;
-  if FInner <> nil then
-    FInner.Free();
-  inherited Destroy();
-end;
-
-function TSqlObservedCursorRowSet.CursorElapsed: Int64;
-begin
-  Result := MonotonicNowNs() - FHandoffNs;
-  if Result < 0 then
-    Result := 0;
-end;
-
-procedure TSqlObservedCursorRowSet.EmitTerminal(
-  const AResult: TSqlCursorResult);
-begin
-  if FTerminal then
-    Exit;
-  FTerminal := True;
-  try
-    SqlEmitCursor(FObserver, FQuery, AResult, FQueryState);
-  finally
-    try
-      ReleaseOwnership();
-    except
-      on E: Exception do
-        ;
-    end;
-  end;
-end;
-
-procedure TSqlObservedCursorRowSet.NoteEof;
-var
-  Res: TSqlCursorResult;
-begin
-  if FTerminal then
-    Exit;
-  Res.Completion := SqlOkResult(-1, CursorElapsed());
-  Res.RowsDelivered := FRows;
-  Res.FullyConsumed := True;
-  EmitTerminal(Res);
-end;
-
-procedure TSqlObservedCursorRowSet.NoteEarlyClose;
-var
-  Res: TSqlCursorResult;
-begin
-  if FTerminal then
-    Exit;
-  Res.Completion := SqlOkResult(-1, CursorElapsed());
-  Res.RowsDelivered := FRows;
-  Res.FullyConsumed := False;
-  EmitTerminal(Res);
-end;
-
-procedure TSqlObservedCursorRowSet.NoteAbandon;
-var
-  Res: TSqlCursorResult;
-begin
-  if FTerminal then
-    Exit;
-  Res.Completion.Outcome := sooFailed;
-  Res.Completion.ElapsedNs := CursorElapsed();
-  Res.Completion.ErrorType := 'TSqlObservedCursorRowSet';
-  Res.Completion.SqlState := '';
-  Res.Completion.OutcomeUnknown := True;
-  Res.Completion.RowsAffected := -1;
-  Res.Completion.PoolWaitTimedOut := False;
-  Res.RowsDelivered := FRows;
-  Res.FullyConsumed := False;
-  EmitTerminal(Res);
-end;
-
-procedure TSqlObservedCursorRowSet.NoteFailure(E: Exception);
-var
-  Res: TSqlCursorResult;
-begin
-  if FTerminal then
-    Exit;
-  Res.Completion := SqlErrorResult(E, CursorElapsed(), False);
-  Res.RowsDelivered := FRows;
-  Res.FullyConsumed := False;
-  EmitTerminal(Res);
-end;
-
-procedure TSqlObservedCursorRowSet.ReleaseOwnership;
-begin
-end;
-
-function TSqlObservedCursorRowSet.GetColumns: TSqlColumnArray;
-begin
-  Result := FInner.GetColumns();
-end;
-
-procedure TSqlObservedCursorRowSet.DoClose;
-begin
-  try
-    if FInner <> nil then
-      FInner.Close();
-  finally
-    NoteEarlyClose();
-  end;
-end;
-
-function TSqlObservedCursorRowSet.GetEnumerator: TSqlRowEnumerator;
-begin
-  if FEnumIssued then
-    raise ESqlStateError.Create(
-      'Row set is single-pass: a second enumerator is not allowed',
-      'blaise-sql', 'enumerate', '', 0, sdRetire);
-  if FTerminal then
-    raise ESqlStateError.Create(
-      'Row set is closed: no further iteration is possible',
-      'blaise-sql', 'enumerate', '', 0, sdRetire);
-  Result := TSqlObservedCursorEnumerator.Create(Self,
-    FInner.GetEnumerator());
-  FEnumIssued := True;
-end;
-
-function TSqlObservedCursorRowSet.ColumnCount: Int;
-begin
-  Result := FInner.ColumnCount();
-end;
-
-function TSqlObservedCursorRowSet.Column(
-  AIndex: Int): TSqlColumn;
-begin
-  Result := FInner.Column(AIndex);
-end;
-
-{ TSqlObservedCursorEnumerator }
-
-constructor TSqlObservedCursorEnumerator.Create(
-  AOwner: TSqlObservedCursorRowSet; AInner: TSqlRowEnumerator);
-begin
-  inherited Create();
-  FOwner := nil;
-  FInner := nil;
-  if AOwner = nil then
-  begin
-    FailObserved('observe',
-      'Observed enumerator requires an owning row set');
-    Exit;
-  end;
-  if AInner = nil then
-  begin
-    FailObserved('observe',
-      'Observed enumerator requires a wrapped enumerator');
-    Exit;
-  end;
-  FOwner := AOwner;
-  FInner := AInner;
-end;
-
-destructor TSqlObservedCursorEnumerator.Destroy;
-begin
-  if FInner <> nil then
-    FInner.Free();
-  inherited Destroy();
-end;
-
-function TSqlObservedCursorEnumerator.MoveNext: Boolean;
-begin
-  if FOwner.FTerminal then
-  begin
-    Result := False;
-    Exit;
-  end;
-  try
-    Result := FInner.MoveNext();
-  except
-    on E: Exception do
-    begin
-      FOwner.NoteFailure(E);
-      raise;
-    end;
-  end;
-  if Result then
-    FOwner.FRows := FOwner.FRows + 1
-  else
-    FOwner.NoteEof();
-end;
-
-function TSqlObservedCursorEnumerator.GetCurrent: TSqlRow;
-begin
-  Result := FInner.GetCurrent();
-end;
-
 { TSqlObservedPooledRowSet }
 
 constructor TSqlObservedPooledRowSet.Create(AInner: TSqlRowSet;
@@ -3398,7 +3136,8 @@ constructor TSqlObservedPooledRowSet.Create(AInner: TSqlRowSet;
 begin
   FCheckout := nil;
   FOwnsCheckout := False;
-  inherited Create(AInner, AQuery, AObserver, AQueryState);
+  inherited Create(AInner, AObserver, AQuery, AQueryState,
+    MonotonicNowNs());
   if ACheckout = nil then
   begin
     FailObserved('observe',
@@ -3785,6 +3524,17 @@ begin
   Res.RowsDelivered := FDelivered;
   Res.FullyConsumed := AFullyConsumed;
   SqlEmitCursor(FObserver, FQuery, Res, FQueryState);
+  try
+    ReleaseOwnership();
+  except
+    on E: Exception do
+    begin
+    end;
+  end;
+end;
+
+procedure TSqlObservedRowSet.ReleaseOwnership;
+begin
 end;
 
 function TSqlObservedRowSet.GetColumns: TSqlColumnArray;
@@ -4216,24 +3966,29 @@ begin
   Result := FTx.State;
 end;
 
+{ POST-O6: these overrides route the retained ordinary owner handle
+  through the O4 command-set factory, capturing the observer. }
 function TSqlObservedTransaction.CreateCommandSet: TSqlCommandSet;
 begin
-  { POST-O4 hook: call the O4 factory with the retained ordinary owner
-    handle once it lands; until then forward, preserving behavior. }
-  Result := BaseCommands(FTx).CreateCommandSet();
+  Result := NewObservedCommandSet(
+    BaseCommands(FTx).CreateCommandSet(), FObserver, FTarget, '');
 end;
 
 function TSqlObservedTransaction.CreateCommandSet(
   const ASavepointName: string): TSqlCommandSet;
 begin
-  Result := BaseCommands(FTx).CreateCommandSet(ASavepointName);
+  Result := NewObservedCommandSet(
+    BaseCommands(FTx).CreateCommandSet(ASavepointName), FObserver,
+    FTarget, '');
 end;
 
 function TSqlObservedTransaction.CreateCommandSet(
   const ASavepointName: string;
   const AOp: TSqlOperation): TSqlCommandSet;
 begin
-  Result := BaseCommands(FTx).CreateCommandSet(ASavepointName, AOp);
+  Result := NewObservedCommandSet(
+    BaseCommands(FTx).CreateCommandSet(ASavepointName, AOp),
+    FObserver, FTarget, '');
 end;
 
 function TSqlObservedTransaction.Prepare(
