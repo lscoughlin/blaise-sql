@@ -1,0 +1,157 @@
+= POST-O5 probe: adapter examples, fixtures and ordinary-path comparison
+:toc:
+
+Card POST-O5 owns the adapter examples, their fixtures and the
+reproducible ordinary-path comparison scripts. It adds the Slog
+example and the OpenTelemetry mapping with recording sinks, and keeps
+test registration and shared package wiring with the coordinator.
+New files only: `src/test/pascal/sql.o5.slog.pas`,
+`src/test/pascal/sql.o5.otel.pas`,
+`src/test/pascal/sql.o5.tests.pas` and this directory. No `src/main`
+change, no `Test.Registry` / `TestRunner.pas` / `project.xml` change.
+
+== Contents
+
+* `adapter_consumer/` — clean application over installed
+  `blaise-sql` only. Drives the Slog example adapter (`o5slog.pas`)
+  and the OpenTelemetry mapping (`o5otel.pas`) through the installed
+  dispatch helper (`TSqlObservedScope` plus the isolated emitters)
+  and prints deterministic `O5` lines ending in
+  `O5 adapters done failed=0`. The two units are installed-package
+  mirrors of `src/test/pascal/sql.o5.slog.pas` and
+  `src/test/pascal/sql.o5.otel.pas`: identical mapping rules,
+  renamed units for the consumer build.
+* `run_o5.sh` — the gates (`pasbuild test --no-incremental`, both
+  profiles), install, the consumer in both profiles, then the
+  ordinary-path comparison: a read-only reuse of
+  `probe/POST-O0/run_probe.sh --check` against the POST-O0 goldens,
+  with a recorded verdict in `ordinary-verdict.log`. The P0 script
+  cleans the whole `target/` tree (and its install repopulates
+  `target/units`, which shadows sources for later test-compiles on
+  the pinned compiler), so it runs last: this script's evidence is
+  stashed outside `target/` first, then restored alongside the
+  comparison console and verdict.
+* `src/test/pascal/sql.o5.tests.pas` — the card's gate suite
+  (`Sql.O5.Tests`, self-registering). The coordinator (POST-O6)
+  lists it in `Test.Registry`; until then the gates run the existing
+  suites and this suite is proven by the temporary-registration run
+  recorded below.
+
+== Running it (remote builder)
+
+[source,sh]
+----
+ssh lscoughlin@liam-rzbox.local
+cd ~/sql-jobs/POST-O5/blaise-sql
+PB=/home/lscoughlin/conc/tools/pasbuild \
+BLAISE=/home/lscoughlin/blaise/compiler/target/blaise \
+bash probe/POST-O5/run_o5.sh
+----
+
+== Slog example
+
+`TSqlO5SlogObserver` subclasses the installed `TSqlObserver`: start
+captures a correlation id in `TSqlO5SlogState`, completion uses it
+explicitly, and every entry lands in the recording sink. The level
+table, entry text shape and scope are the example contract:
+
+* success → Info, failure → Error, timeout / cancellation / unknown
+  outcome → Warn, terminal cursor failure → Error, pool snapshot →
+  Debug;
+* scope is always `sql.observability`;
+* text carries only bounded observation fields
+  (`operation pool= op= outcome= elapsed_ns= rows= error= sqlstate=
+  id=`, plus `unknown=` / `pool_wait_timeout=` / `batch_size=` /
+  `consumed=` where applicable) — never SQL text, bound values,
+  credentials, exception messages or objects.
+
+Forwarding one entry to Slog is one constructor call per entry at the
+call site (no slog dependency inside `blaise-sql`, so the plain-only
+image keeps zero telemetry dependency):
+
+[source,pascal]
+----
+var
+  Entry: TSqlO5LogEntry;
+  Rec: TLogRecord;
+begin
+  Entry := SlogObs.LastEntry();
+  Rec.Level := TLogLevel(Ord(Entry.Level));
+  Rec.Kind := lkMessage;
+  Rec.Timestamp := InstantFromUnixNs(Entry.TimestampNs);
+  Rec.Exception := nil;
+  Rec.Text := Entry.Text;
+  Rec.ScopeName := Entry.Scope;
+  Rec.Context := CaptureLogContext();
+  Logger.At(Rec.Level, Rec.ScopeName).Log(
+    function(): string
+    begin
+      Result := Rec.Text;
+    end);
+end;
+----
+
+`TLogLevel` ordinal order matches `Slog.Api` (`llTrace..llError`), so
+the cast above is exact; adapt `InstantFromUnixNs` to the
+`DateUtils.TInstant` constructor the pinned `slog-api` provides.
+
+== OpenTelemetry mapping
+
+`TSqlO5OtelObserver` captures `TraceId`/`SpanId` at start and uses
+them at completion. One timing boundary serves both signals: a
+finished logical execution appends exactly one span and exactly one
+`db.client.operation.duration` sample (seconds, `OtelSeconds` =
+`ElapsedNs / 1e9`), with the same duration on both. A logical batch
+completes once: one span and one sample carrying the batch size.
+
+Pool mapping: successful `sooPoolAcquire` → `db.client.pool.wait_time`
+sample with the acquisition time; `sooPoolLease` →
+`db.client.pool.use_time` sample with the checkout lifetime; an
+acquire that expired waiting for pool capacity (`PoolWaitTimedOut`)
+increments `db.client.pool.timeout_count` by one and appends no
+`wait_time` sample. The cursor path appends a terminal link carrying
+the query span ids, so a cursor failure correlates with its query.
+Pool snapshots keep revision order so a consumer can ignore older
+concurrent deliveries.
+
+Labels are bounded dimensions only (`db.system`,
+`db.operation.name`, `outcome`, plus `error.type` / SQLSTATE when
+present; values truncated to 64, invalid SQLSTATE dropped). Pool ids,
+revisions, SQL text, bound values, credentials and exception objects
+never reach a label.
+
+== Ordinary-path comparison
+
+`run_o5.sh` reuses `probe/POST-O0/run_probe.sh --check` read-only:
+ordinary record layouts, normalized per-routine disassembly of the
+gate paths, and the plain-only linked-symbol list (with the zero
+observer-symbol assertion) are diffed against the POST-O0 goldens,
+and the verdict (`ordinary-verdict.log`) requires every diff except
+two recorded environmental ones to be empty:
+
+* `baseline/codegen/*.asm` differ only in the objdump path header
+  (the absolute job-directory binary path); the verdict re-diffs
+  every file ignoring that line and fails on any other instruction
+  difference, and requires the compared file sets to match exactly;
+* `baseline/toolchain.txt` records the POST-O0 provenance tuple
+  while this card sits on the POST-O1 merge (`a4d9630`, passed as
+  `CORE_SHA`/`CORE_DESC`); the advance is recorded, not diffed.
+
+This card adds no `src/main` file, so every instruction, layout and
+symbol comparison is clean; that clean comparison is the output.
+Allocation discipline on the observed path is asserted by counts in
+`Sql.O5.Tests` (`TestSinkAllocationDiscipline`: N finishes → N
+spans/samples/entries, `Clear` returns to zero). Measured throughput
+and live-PostgreSQL gates belong to the coordinator (POST-O6).
+
+== Handoff for the coordinator (POST-O6)
+
+* Owned paths: `src/test/pascal/sql.o5.slog.pas`,
+  `src/test/pascal/sql.o5.otel.pas`,
+  `src/test/pascal/sql.o5.tests.pas`, `probe/POST-O5/**`.
+* Shared wiring needed: list `Sql.O5.Tests` in
+  `src/test/pascal/test.registry.pas` (uses clause). No
+  `project.xml`, `TestRunner.pas` or `src/main` change.
+* Suite size: 11 tests in `TO5ObservabilityTests`.
+* Remote evidence: see the run log in the card report (gates,
+  consumer outputs, ordinary-path comparison).

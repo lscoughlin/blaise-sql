@@ -1,0 +1,34 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<project>
+  <name>o5-adapter-consumer</name>
+  <version>1.0.0</version>
+  <description>POST-O5 probe: Slog example adapter and OpenTelemetry mapping with recording sinks, driven through the installed dispatch helper over installed blaise-sql only.</description>
+
+  <build>
+    <mainSource>adapters.pas</mainSource>
+    <executableName>adapters</executableName>
+  </build>
+
+  <profiles>
+    <profile>
+      <id>debug</id>
+      <defines>
+        <define>DEBUG</define>
+      </defines>
+    </profile>
+    <profile>
+      <id>release</id>
+      <defines>
+        <define>RELEASE</define>
+      </defines>
+    </profile>
+  </profiles>
+
+  <dependencies>
+    <dependency>
+      <name>blaise-sql</name>
+      <version>0.1.0-SNAPSHOT</version>
+    </dependency>
+  </dependencies>
+
+</project>
