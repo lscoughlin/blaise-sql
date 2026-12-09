@@ -29,10 +29,10 @@
     its factory call.
   - POST-O3 adds pool state snapshots, checkout inheritance and the
     observed pooled-query path on top of the O2 handoff.
-  - POST-O4 owns the observed command-set factory in this unit; the
-    CreateCommandSet overrides already route through the base-typed
-    receiver so the O4 factory can land without touching ordinary
-    units.
+  - POST-O4 (landed below) owns the observed command-set factory
+    in this unit; the CreateCommandSet overrides route through
+    the base-typed receiver so the factory lands without touching
+    ordinary units.
   The dispatch helper below is fully live and is what O2..O4 drive.
 
   Overload-group routing: CreateCommandSet is first declared on
@@ -721,6 +721,60 @@ type
       AQueryState: TSqlObserverState;
       ACheckout: TSqlObservedPooledConnection; AOwnsCheckout: Boolean);
   end;
+  { Observed-side command set. Retains an ordinary TSqlCommandSet
+    (built by the caller through the ordinary owner handle) and the
+    selected observer for the attached lifetime. Add calls forward to
+    the inner set and count toward BatchSize; every Exec call emits
+    exactly one sooCommandSet start/finish pair around the inner
+    submission, including misuse retries that the inner set rejects.
+    The finish is reported after the commit decision or recovery: on
+    success it carries the summed affected-row count (-1 when any
+    position is unknown); on failure it maps the raised error and
+    forces OutcomeUnknown when the set outcome is scoUnknown (a commit
+    acknowledgement lost to cancellation still raises EFiberCancelled
+    without an unknown-outcome error). BatchSize is the number of Add
+    calls; the operation name is empty because a set aggregates
+    several statements. Abandonment without Exec (Close on an
+    unsealed set) emits zero events, matching the ordinary engine,
+    which sends nothing user-visible before submission. }
+  TSqlObservedCommandSet = class(TSqlCommandSet)
+  private
+    FInner: TSqlCommandSet;
+    FObserver: TSqlObserver;
+    FTarget: TSqlObservationTarget;
+    FPoolName: string;
+    FAdds: Int;
+    function RunObserved(const AOp: TSqlOperation;
+      AHasOp: Boolean): TSqlCommandResults;
+  public
+    constructor Create(AInner: TSqlCommandSet;
+      AObserver: TSqlObserver;
+      const ATarget: TSqlObservationTarget;
+      const APoolName: string);
+    destructor Destroy; override;
+    function Observer: TSqlObserver;
+    function ObservationTarget: TSqlObservationTarget;
+    function GetOutcome: TSqlCommandSetOutcome; override;
+    procedure DoClose; override;
+    procedure Add(const AStatement: TSqlStatement); overload; override;
+    procedure Add(const ABatch: TBatchStatement); overload; override;
+    function Exec: TSqlCommandResults; overload; override;
+    function Exec(const AOp: TSqlOperation): TSqlCommandResults;
+      overload; override;
+    property WrappedSet: TSqlCommandSet read FInner;
+    property PoolName: string read FPoolName;
+  end;
+
+{ Observed command-set factory (card POST-O4). Captures the selected
+  observer in the observed set. The caller builds AInner through the
+  ordinary owner handle (direct connection, pool, checkout or
+  transaction) and hands over ownership; the connection-side
+  CreateCommandSet one-liners that call this factory belong to
+  POST-O2 (direct) and POST-O3 (pool). Requires a non-nil inner set
+  and observer. }
+function NewObservedCommandSet(AInner: TSqlCommandSet;
+  AObserver: TSqlObserver; const ATarget: TSqlObservationTarget;
+  const APoolName: string): TSqlCommandSet;
 
 function SqlConnectObserved(AConnector: TSqlConnector;
   const AOp: TSqlOperation; AObserver: TSqlObserver;
@@ -2899,6 +2953,163 @@ begin
     end;
   end;
   Scope.Free();
+end;
+
+{ TSqlObservedCommandSet }
+
+{ Sum the affected rows across the folded per-Add results; -1 when
+  any position is unknown (including an empty unknown batch fold). }
+function SumObservedRows(const ARes: TSqlCommandResults): Int64;
+var
+  I: Int;
+begin
+  Result := 0;
+  for I := 0 to ARes.Count - 1 do
+  begin
+    if not ARes[I].HasRowsAffected then
+    begin
+      Result := -1;
+      Exit;
+    end;
+    Result := Result + ARes[I].RowsAffected;
+  end;
+end;
+
+constructor TSqlObservedCommandSet.Create(AInner: TSqlCommandSet;
+  AObserver: TSqlObserver; const ATarget: TSqlObservationTarget;
+  const APoolName: string);
+begin
+  inherited Create();
+  FInner := nil;
+  FObserver := nil;
+  if AInner = nil then
+  begin
+    FailObserved('observe',
+      'Observed command set requires a wrapped set');
+    Exit;
+  end;
+  if AObserver = nil then
+  begin
+    FailObserved('observe',
+      'Observed command set requires a non-nil observer');
+    Exit;
+  end;
+  FInner := AInner;
+  FObserver := AObserver;
+  FTarget := ATarget;
+  FPoolName := APoolName;
+  FAdds := 0;
+end;
+
+destructor TSqlObservedCommandSet.Destroy;
+begin
+  if FInner <> nil then
+    FInner.Free();
+  inherited Destroy();
+end;
+
+function TSqlObservedCommandSet.Observer: TSqlObserver;
+begin
+  Result := FObserver;
+end;
+
+function TSqlObservedCommandSet.ObservationTarget:
+  TSqlObservationTarget;
+begin
+  Result := FTarget;
+end;
+
+function TSqlObservedCommandSet.GetOutcome: TSqlCommandSetOutcome;
+begin
+  Result := FInner.GetOutcome();
+end;
+
+procedure TSqlObservedCommandSet.DoClose;
+begin
+  FInner.Close();
+end;
+
+procedure TSqlObservedCommandSet.Add(
+  const AStatement: TSqlStatement);
+begin
+  FInner.Add(AStatement);
+  FAdds := FAdds + 1;
+end;
+
+procedure TSqlObservedCommandSet.Add(const ABatch: TBatchStatement);
+begin
+  FInner.Add(ABatch);
+  FAdds := FAdds + 1;
+end;
+
+{ One observed submission: start at submission, finish after the
+  inner set's commit decision or recovery. The error mapping is
+  forced to unknown-outcome when the set outcome is scoUnknown so a
+  commit acknowledgement lost to cancellation (which still raises
+  EFiberCancelled, not an unknown-outcome error) is never reported
+  as merely cancelled or not-committed. }
+function TSqlObservedCommandSet.RunObserved(
+  const AOp: TSqlOperation; AHasOp: Boolean): TSqlCommandResults;
+var
+  Start: TSqlObservationStart;
+  Scope: TSqlObservedScope;
+  Elapsed: Int64;
+  Res: TSqlObservationResult;
+begin
+  Result := nil;
+  Start := SqlObservationStart(sooCommandSet, FTarget, FPoolName,
+    '', FAdds);
+  Scope := TSqlObservedScope.Create(FObserver, Start);
+  try
+    try
+      if AHasOp then
+        Result := FInner.Exec(AOp)
+      else
+        Result := FInner.Exec();
+    except
+      on E: Exception do
+      begin
+        Elapsed := MonotonicNowNs() - Start.StartedNs;
+        if Elapsed < 0 then
+          Elapsed := 0;
+        Res := SqlErrorResult(E, Elapsed, False);
+        try
+          if FInner.GetOutcome() = scoUnknown then
+            Res.OutcomeUnknown := True;
+        except
+          on Q: Exception do
+            ;
+        end;
+        Scope.Finish(Res);
+        raise;
+      end;
+    end;
+    Elapsed := MonotonicNowNs() - Start.StartedNs;
+    if Elapsed < 0 then
+      Elapsed := 0;
+    Scope.Finish(SqlOkResult(SumObservedRows(Result), Elapsed));
+  finally
+    Scope.Free();
+  end;
+end;
+
+function TSqlObservedCommandSet.Exec: TSqlCommandResults;
+begin
+  Result := RunObserved(SqlNoDeadline(), False);
+end;
+
+function TSqlObservedCommandSet.Exec(
+  const AOp: TSqlOperation): TSqlCommandResults;
+begin
+  Result := RunObserved(AOp, True);
+end;
+
+function NewObservedCommandSet(AInner: TSqlCommandSet;
+  AObserver: TSqlObserver; const ATarget: TSqlObservationTarget;
+  const APoolName: string): TSqlCommandSet;
+begin
+  Result := TSqlObservedCommandSet.Create(AInner, AObserver, ATarget,
+    APoolName);
 end;
 
 function SqlConnectObserved(AConnector: TSqlConnector;
