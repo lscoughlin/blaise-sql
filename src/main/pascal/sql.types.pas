@@ -197,7 +197,10 @@ type
   TSqlSessionDisposition = (sdUsable, sdRetire, sdUnknown);
 
   { Base SQL failure. Disposition guides pool reset-or-retire; SqlState
-    carries the backend SQLSTATE when supplied. }
+    carries the backend SQLSTATE when supplied. The dispatch context
+    fields (cards S2/C1/C2) report where a batch or command-set
+    failure stopped: all three are -1 (CausedBy empty) when unknown
+    or not applicable. }
   ESqlError = class(Exception)
   public
     DriverName: string;
@@ -205,6 +208,15 @@ type
     SqlState: string;
     NativeCode: Int;
     Disposition: TSqlSessionDisposition;
+    { Zero-based command index for a command-set failure. }
+    CommandIndex: Int;
+    { Zero-based batch entry index for a batch failure. }
+    EntryIndex: Int;
+    { Acknowledged entry count before a batch failure. }
+    AckedEntries: Int;
+    { Original failure message when this error supersedes another one
+      (for example a rollback-to failure during savepoint recovery). }
+    CausedBy: string;
     constructor Create(const AMsg, ADriver, AOperation, ASqlState: string;
       ANativeCode: Int; ADisposition: TSqlSessionDisposition);
   end;
@@ -325,6 +337,10 @@ begin
   SqlState := ASqlState;
   NativeCode := ANativeCode;
   Disposition := ADisposition;
+  CommandIndex := -1;
+  EntryIndex := -1;
+  AckedEntries := -1;
+  CausedBy := '';
 end;
 
 function NotYet(const AWhat: string): ESqlNotImplemented;

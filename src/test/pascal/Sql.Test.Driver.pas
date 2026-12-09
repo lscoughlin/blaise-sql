@@ -22,7 +22,8 @@ unit Sql.Test.Driver;
 interface
 
 uses
-  async.mutex, Numerics.Decimal, Sql.Driver, Sql.Types, SysUtils;
+  async.fibers, async.mutex, Numerics.Decimal, Sql.Driver, Sql.Types,
+  SysUtils;
 
 type
   { Manual monotonic clock. Tests advance time explicitly, so deadline
@@ -136,7 +137,24 @@ type
     FailFetchError: TSqlFakeError;
     FailReset: TSqlFakeError;
     FailRollbackTo: TSqlFakeError;
+    FailRelease: TSqlFakeError;
     LoseCommitAck: Boolean;
+    { Last transaction options handed to BeginTx, for the T1 suite. }
+    LastTxOptions: TSqlTxOptions;
+    LastTxOptionsSeen: Boolean;
+    { Fail the Nth Exec call (1-based; -1 disables). Uses
+      FailExecError, with the same transaction-fatal handling as
+      FailAfterExec. FailExecCancelAt raises EFiberCancelled instead. }
+    FailExecAt: Int;
+    FailExecError: TSqlFakeError;
+    FailExecCancelAt: Int;
+    { Last operation handed to Exec/OpenCursor, for deadline tests. }
+    LastOp: TSqlOperation;
+    LastOpSeen: Boolean;
+    { Optional driver batch path: when True, TryExecBatch accepts the
+      whole batch (one result per entry from RowsAffected/UnknownCount)
+      instead of declining to scalar fallback. }
+    AcceptBatch: Boolean;
     TxFatalOnExecError: Boolean;
     constructor Create(AConnector: TSqlFakeConnector; ASessionId: Int);
     property SessionId: Int read FSessionId;
@@ -170,6 +188,9 @@ type
     procedure Rollback(const AOp: TSqlOperation); override;
     procedure ResetForReuse(const AOp: TSqlOperation); override;
     procedure Discard; override;
+    function TryExecBatch(const AEntries: array of TSqlBoundCommand;
+      const AOp: TSqlOperation;
+      out AResults: TSqlCommandResults): Boolean; override;
   end;
 
   TSqlFakeCursor = class(TSqlDriverCursor)
@@ -430,7 +451,14 @@ begin
   FailFetchError := NoFakeError();
   FailReset := NoFakeError();
   FailRollbackTo := NoFakeError();
+  FailRelease := NoFakeError();
   LoseCommitAck := False;
+  LastTxOptionsSeen := False;
+  FailExecAt := -1;
+  FailExecError := NoFakeError();
+  FailExecCancelAt := -1;
+  LastOpSeen := False;
+  AcceptBatch := False;
   TxFatalOnExecError := True;
 end;
 
@@ -475,6 +503,8 @@ function TSqlFakeSession.Exec(const ACmd: TSqlBoundCommand;
   const AOp: TSqlOperation): TSqlCommandResult;
 begin
   CheckAlive('exec');
+  LastOp := AOp;
+  LastOpSeen := True;
   if FailBeforeSend.Active then
   begin
     FConnector.LogCall(FSessionId, fckExec, ACmd.Sql, 'rejected pre-send');
@@ -482,6 +512,14 @@ begin
     Exit;
   end;
   FExecCount := FExecCount + 1;
+  if (FailExecCancelAt >= 0) and (FExecCount = FailExecCancelAt) then
+  begin
+    FConnector.LogCall(FSessionId, fckExec, ACmd.Sql,
+      'cancelled mid-batch');
+    if FTxActive and TxFatalOnExecError then
+      FTxFailed := True;
+    raise EFiberCancelled.Create('fake mid-batch cancellation');
+  end;
   FConnector.LogCall(FSessionId, fckExec, ACmd.Sql, 'sent');
   if FailAfterExec.Active then
   begin
@@ -490,14 +528,48 @@ begin
     RaiseFake(FailAfterExec, 'exec');
     Exit;
   end;
+  if (FailExecAt >= 0) and (FExecCount = FailExecAt) then
+  begin
+    if FTxActive and TxFatalOnExecError then
+      FTxFailed := True;
+    RaiseFake(FailExecError, 'exec');
+    Exit;
+  end;
   Result.HasRowsAffected := not FUnknownCount;
   Result.RowsAffected := FRowsAffected;
+end;
+
+function TSqlFakeSession.TryExecBatch(
+  const AEntries: array of TSqlBoundCommand;
+  const AOp: TSqlOperation;
+  out AResults: TSqlCommandResults): Boolean;
+var
+  I: Int;
+  One: TSqlCommandResult;
+begin
+  FConnector.LogCall(FSessionId, fckTryBatch, '', 'batch hook');
+  if not AcceptBatch then
+  begin
+    AResults := nil;
+    Result := False;
+    Exit;
+  end;
+  AResults := TSqlCommandResults.Create();
+  for I := 0 to High(AEntries) do
+  begin
+    One.HasRowsAffected := not FUnknownCount;
+    One.RowsAffected := FRowsAffected;
+    AResults.Add(One);
+  end;
+  Result := True;
 end;
 
 function TSqlFakeSession.OpenCursor(const ACmd: TSqlBoundCommand;
   const AOp: TSqlOperation): TSqlDriverCursor;
 begin
   CheckAlive('open-cursor');
+  LastOp := AOp;
+  LastOpSeen := True;
   if FailBeforeSend.Active then
   begin
     FConnector.LogCall(FSessionId, fckOpenCursor, ACmd.Sql,
@@ -547,6 +619,10 @@ begin
       'Fake session already has an active transaction', 'fake', 'begin',
       '', 0, sdUsable);
   FConnector.LogCall(FSessionId, fckBegin, '', 'explicit');
+  LastOp := AOp;
+  LastOpSeen := True;
+  LastTxOptions := AOptions;
+  LastTxOptionsSeen := True;
   FTxActive := True;
   FTxFailed := False;
   FImplicitOpen := False;
@@ -557,6 +633,8 @@ procedure TSqlFakeSession.CreateSavepoint(const AName: string;
 begin
   CheckAlive('savepoint');
   FConnector.LogCall(FSessionId, fckSavepoint, '', AName);
+  LastOp := AOp;
+  LastOpSeen := True;
 end;
 
 procedure TSqlFakeSession.RollbackToSavepoint(const AName: string;
@@ -564,11 +642,16 @@ procedure TSqlFakeSession.RollbackToSavepoint(const AName: string;
 begin
   CheckAlive('rollback-to');
   FConnector.LogCall(FSessionId, fckRollbackTo, '', AName);
+  LastOp := AOp;
+  LastOpSeen := True;
   if FailRollbackTo.Active then
   begin
     RaiseFake(FailRollbackTo, 'rollback-to');
     Exit;
   end;
+  { A successful rollback-to recovers the transaction: a recoverable
+    command failure no longer forces the caller to roll back. }
+  FTxFailed := False;
 end;
 
 procedure TSqlFakeSession.ReleaseSavepoint(const AName: string;
@@ -576,6 +659,13 @@ procedure TSqlFakeSession.ReleaseSavepoint(const AName: string;
 begin
   CheckAlive('release-savepoint');
   FConnector.LogCall(FSessionId, fckReleaseSavepoint, '', AName);
+  LastOp := AOp;
+  LastOpSeen := True;
+  if FailRelease.Active then
+  begin
+    RaiseFake(FailRelease, 'release-savepoint');
+    Exit;
+  end;
 end;
 
 procedure TSqlFakeSession.Commit(const AOp: TSqlOperation);
@@ -589,6 +679,8 @@ begin
       'Fake transaction requires rollback after a failed command',
       'fake', 'commit', '', 0, sdRetire);
   FConnector.LogCall(FSessionId, fckCommit, '', 'sent');
+  LastOp := AOp;
+  LastOpSeen := True;
   if LoseCommitAck then
   begin
     FTxActive := False;
@@ -610,6 +702,8 @@ begin
     Exit;
   end;
   FConnector.LogCall(FSessionId, fckRollback, '', 'sent');
+  LastOp := AOp;
+  LastOpSeen := True;
   FTxActive := False;
   FTxFailed := False;
   FImplicitOpen := False;

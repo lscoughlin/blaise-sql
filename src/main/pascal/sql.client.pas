@@ -279,8 +279,12 @@ type
     { Take the whole queue and clear it. Batch Exec consumes entries
       through this so a submission can never replay. }
     function DetachQueue: TSqlStatementSnapshotArray;
-    function Exec: TSqlCommandResults; overload;
+    { Card S2: validate every entry, detach the queue and dispatch
+      (optional driver batch path, else one Exec per entry in order).
+      The base default raises; concrete owners override. }
+    function Exec: TSqlCommandResults; overload; virtual;
     function Exec(const AOp: TSqlOperation): TSqlCommandResults; overload;
+      virtual;
   end;
 
   TSqlCommandSet = class(TObject, ICloseable)
@@ -374,11 +378,18 @@ function SqlConnect(AConnector: TSqlConnector;
 
 implementation
 
+uses
+  async.fibers, Sql.Leases, Sql.RowSets, Sql.Sets;
+
 type
+  TSqlDirectTransaction = class;
+
   { Direct (non-pooled) checkout. Owns one physical session, its lease
     guard, owner identity and a session-bound execution port. Card X1
     owns this route; pool, transaction and command-set owners arrive
-    with cards P1, T1, C1/C2 and reuse the same port. }
+    with cards P1, T1, C1/C2 and reuse the same port. Card T1 adds
+    the single active transaction slot; cards C1/C2 add the
+    set-execution busy mark. }
   TSqlDirectConnection = class(TSqlConnection)
   private
     FConnector: TSqlConnector;
@@ -388,7 +399,10 @@ type
     FOwner: TSqlOwner;
     FPattern: TSqlNamedVariablePattern;
     FActiveCursors: Int;
+    FTx: TSqlDirectTransaction;
+    FSetBusy: Boolean;
     FClosed: Boolean;
+    procedure RequireNoTx(const AOp: string);
   public
     constructor Create(AConnector: TSqlConnector;
       ASession: TSqlDriverSession; APattern: TSqlNamedVariablePattern);
@@ -422,14 +436,22 @@ type
     procedure Close; override;
   end;
 
-  { Statement bound to one direct checkout generation. Uses the inherited
-    S1 bindings; execution goes through the checkout's guarded port. }
+  { Statement bound to one direct checkout. Uses the inherited S1
+    bindings; execution goes through the checkout's guarded port.
+    Card T1 adds the optional transaction binding: a transaction
+    statement checks its transaction's liveness on every call, so the
+    handle goes stale when the transaction ends. }
   TSqlDirectStatement = class(TSqlStatement)
   private
     FConn: TSqlDirectConnection;
+    FTxTracker: TSqlTxTracker;
   public
     constructor Create(AConn: TSqlDirectConnection; const ASql: string;
       APattern: TSqlNamedVariablePattern);
+    constructor CreateOwned(AConn: TSqlDirectConnection;
+      AOwner: TSqlOwner; ATx: TSqlTxTracker; const ASql: string;
+      APattern: TSqlNamedVariablePattern);
+    procedure RequireTxUsable(const AOp: string);
     function Query: TSqlRowSet; overload; override;
     function Query(const AOp: TSqlOperation): TSqlRowSet; overload;
       override;
@@ -438,14 +460,138 @@ type
       override;
   end;
 
-  { Batch sibling bound to one direct checkout generation. AddBatch is
-    the shared S1 primitive; Exec stays a stub for card S2. }
+  { Batch sibling bound to one direct checkout. AddBatch is the shared
+    S1 primitive; card S2 implements Exec: pure preflight of every
+    entry with the queue intact, then detach and dispatch (optional
+    driver batch path, else one Exec per entry in order). }
   TSqlDirectBatch = class(TBatchStatement)
   private
     FConn: TSqlDirectConnection;
+    FTxTracker: TSqlTxTracker;
+    function RunEntries(const AEntries: TSqlStatementSnapshotArray;
+      const AOp: TSqlOperation): TSqlCommandResults;
   public
     constructor Create(AConn: TSqlDirectConnection; const ASql: string;
       APattern: TSqlNamedVariablePattern);
+    constructor CreateOwned(AConn: TSqlDirectConnection;
+      AOwner: TSqlOwner; ATx: TSqlTxTracker; const ASql: string;
+      APattern: TSqlNamedVariablePattern);
+    procedure RequireTxUsable(const AOp: string);
+    function RunOp(const AOp: TSqlOperation): TSqlCommandResults;
+    function Exec: TSqlCommandResults; overload; override;
+    function Exec(const AOp: TSqlOperation): TSqlCommandResults; overload;
+      override;
+  end;
+
+  { Transaction on a direct checkout. Captures the checkout's pattern
+    at begin and carries the shared T1 state machine; the parent
+    connection rejects commands until the transaction ends. }
+  TSqlDirectTransaction = class(TSqlTransaction)
+  private
+    FConn: TSqlDirectConnection;
+    FOwner: TSqlOwner;
+    FPattern: TSqlNamedVariablePattern;
+    FTracker: TSqlTxTracker;
+    FSavepoints: TSqlSavepointTracker;
+    FParentGone: Boolean;
+    procedure CheckParent(const AOperation: string);
+    procedure CheckUsable(const AOperation: string);
+    procedure DetachFromParent;
+    procedure PoisonParentOnUnknown;
+    procedure DoRollbackCleanup(const AOp: TSqlOperation);
+  public
+    constructor Create(AConn: TSqlDirectConnection;
+      APattern: TSqlNamedVariablePattern);
+    destructor Destroy; override;
+    function GetNamedVariablePattern: TSqlNamedVariablePattern;
+      override;
+    function GetState: TSqlTxState; override;
+    function CreateCommandSet: TSqlCommandSet; overload; override;
+    function CreateCommandSet(const ASavepointName: string): TSqlCommandSet;
+      overload; override;
+    function CreateCommandSet(const ASavepointName: string;
+      const AOp: TSqlOperation): TSqlCommandSet; overload; override;
+    function Prepare(const ASql: string): TSqlStatement; override;
+    function PrepareBatch(const ASql: string): TBatchStatement; override;
+    function Exec(const ASql: string; const AParams: array of TSqlParam;
+      const AOp: TSqlOperation): TSqlCommandResult; override;
+    function Query(const ASql: string; const AParams: array of TSqlParam;
+      const AOp: TSqlOperation): TSqlRowSet; override;
+    function Capability(
+      AFactory: TSqlCapabilityFactory): TSqlCapability; override;
+    procedure Commit(const AOp: TSqlOperation); override;
+    procedure Rollback(const AOp: TSqlOperation); override;
+    procedure Close; override;
+  end;
+
+  { Set leases over a direct checkout (cards C1/C2). The unnamed
+    lease borrows the parent session for one Exec; the named lease
+    adds a private transaction plus the factory-established
+    savepoint; the joined lease runs on a live direct transaction. }
+  TSqlDirectSetLease = class(TSqlSetLease)
+  private
+    FConn: TSqlDirectConnection;
+    FTxBegun: Boolean;
+  public
+    constructor Create(AConn: TSqlDirectConnection);
+    function LeaseSession: TSqlDriverSession; override;
+    function LeaseGuard: TSqlLeaseGuard; override;
+    function IsJoined: Boolean; override;
+    procedure EnsureAcquired(const AOp: TSqlOperation); override;
+    procedure BeginOwnedTx(const AOp: TSqlOperation); override;
+    procedure CommitOwnedTx(const AOp: TSqlOperation); override;
+    procedure RollbackOwnedTx(const AOp: TSqlOperation); override;
+    function HasSavepoint: Boolean; override;
+    function SavepointName: string; override;
+    procedure EstablishSavepoint(const AOp: TSqlOperation); override;
+    procedure RecoverToSavepoint(const AOp: TSqlOperation); override;
+    procedure ReleaseSavepointScope(const AOp: TSqlOperation); override;
+    procedure AbandonSavepointScope(const AOp: TSqlOperation); override;
+    procedure NoteJoinedFailure; override;
+    function LeaseLive: Boolean; override;
+    procedure ReleaseLease; override;
+    procedure RetireLease(ADisposition: TSqlSessionDisposition);
+      override;
+  end;
+
+  TSqlDirectNamedSetLease = class(TSqlDirectSetLease)
+  private
+    FName: string;
+    FEstablished: Boolean;
+  public
+    constructor Create(AConn: TSqlDirectConnection; const AName: string);
+    function HasSavepoint: Boolean; override;
+    function SavepointName: string; override;
+    procedure EstablishSavepoint(const AOp: TSqlOperation); override;
+    procedure RecoverToSavepoint(const AOp: TSqlOperation); override;
+    procedure ReleaseSavepointScope(const AOp: TSqlOperation); override;
+    procedure AbandonSavepointScope(const AOp: TSqlOperation); override;
+  end;
+
+  TSqlDirectJoinedLease = class(TSqlSetLease)
+  private
+    FTx: TSqlDirectTransaction;
+    FName: string;
+  public
+    constructor Create(ATx: TSqlDirectTransaction; const AName: string);
+    function LeaseSession: TSqlDriverSession; override;
+    function LeaseGuard: TSqlLeaseGuard; override;
+    function IsJoined: Boolean; override;
+    procedure EnsureAcquired(const AOp: TSqlOperation); override;
+    procedure BeginOwnedTx(const AOp: TSqlOperation); override;
+    procedure CommitOwnedTx(const AOp: TSqlOperation); override;
+    procedure RollbackOwnedTx(const AOp: TSqlOperation); override;
+    function HasSavepoint: Boolean; override;
+    function SavepointName: string; override;
+    procedure EstablishSavepoint(const AOp: TSqlOperation); override;
+    procedure RecoverToSavepoint(const AOp: TSqlOperation); override;
+    procedure ReleaseSavepointScope(const AOp: TSqlOperation); override;
+    procedure AbandonSavepointScope(const AOp: TSqlOperation); override;
+    procedure NoteJoinedFailure; override;
+    function LeaseLive: Boolean; override;
+    procedure ReleaseLease; override;
+    procedure RetireLease(ADisposition: TSqlSessionDisposition);
+      override;
   end;
 
   { Minimal cursor-backed row for the X1 query path. Carries its own
@@ -574,8 +720,9 @@ begin
 end;
 
 { Snapshot one one-shot parameter array: duplicate names, empty names
-  and Missing values are rejected before any driver call. }
-function ParamsSnapshot(const ASql: string;
+  and Missing values are rejected before any driver call. The snapshot
+  carries the caller's owner for command-set Add validation. }
+function ParamsSnapshot(AOwner: TSqlOwner; const ASql: string;
   APattern: TSqlNamedVariablePattern;
   const AParams: array of TSqlParam): TSqlStatementSnapshot;
 var
@@ -585,6 +732,7 @@ begin
   SetLength(Result.Bindings, Length(AParams));
   Result.Sql := ASql;
   Result.Pattern := APattern;
+  Result.Owner := AOwner;
   for I := 0 to High(AParams) do
   begin
     if AParams[I].Name = '' then
@@ -705,6 +853,7 @@ var
 begin
   Result.Sql := FSql;
   Result.Pattern := FPattern;
+  Result.Owner := FOwner;
   SetLength(Result.Bindings, Length(FBindings));
   for I := 0 to High(FBindings) do
     Result.Bindings[I] := FBindings[I];
@@ -1451,6 +1600,18 @@ begin
     raise ESqlStateError.Create(
       'Connection has an open row set; close it before issuing another command',
       'blaise-sql', AOp, '', 0, sdUsable);
+  if FSetBusy then
+    raise ESqlStateError.Create(
+      'Connection is executing a command set', 'blaise-sql', AOp,
+      '', 0, sdUsable);
+end;
+
+procedure TSqlDirectConnection.RequireNoTx(const AOp: string);
+begin
+  if FTx <> nil then
+    raise ESqlStateError.Create(
+      'Connection has an active transaction; use the transaction handle',
+      'blaise-sql', AOp, '', 0, sdUsable);
 end;
 
 procedure TSqlDirectConnection.CursorOpened;
@@ -1483,26 +1644,52 @@ begin
 end;
 
 function TSqlDirectConnection.CreateCommandSet: TSqlCommandSet;
+var
+  Lease: TSqlDirectSetLease;
 begin
-  raise NotYet('TSqlDirectConnection.CreateCommandSet (card C1)');
+  RequireOpen('create-command-set');
+  RequireIdle('create-command-set');
+  RequireNoTx('create-command-set');
+  Lease := TSqlDirectSetLease.Create(Self);
+  Result := NewCommandSet(Lease, FOwner, '', SqlNoDeadline());
 end;
 
 function TSqlDirectConnection.CreateCommandSet(
   const ASavepointName: string): TSqlCommandSet;
+var
+  Lease: TSqlDirectNamedSetLease;
 begin
-  raise NotYet('TSqlDirectConnection.CreateCommandSet (card C1)');
+  { Named overloads reject an empty name up front (and enforce
+    the portable length limit) with zero driver calls. }
+  SqlCheckSavepointName(ASavepointName);
+  RequireOpen('create-command-set');
+  RequireIdle('create-command-set');
+  RequireNoTx('create-command-set');
+  Lease := TSqlDirectNamedSetLease.Create(Self, ASavepointName);
+  Result := NewCommandSet(Lease, FOwner, ASavepointName,
+    SqlNoDeadline());
 end;
 
 function TSqlDirectConnection.CreateCommandSet(
   const ASavepointName: string;
   const AOp: TSqlOperation): TSqlCommandSet;
+var
+  Lease: TSqlDirectNamedSetLease;
 begin
-  raise NotYet('TSqlDirectConnection.CreateCommandSet (card C1)');
+  { Named overloads reject an empty name up front (and enforce
+    the portable length limit) with zero driver calls. }
+  SqlCheckSavepointName(ASavepointName);
+  RequireOpen('create-command-set');
+  RequireIdle('create-command-set');
+  RequireNoTx('create-command-set');
+  Lease := TSqlDirectNamedSetLease.Create(Self, ASavepointName);
+  Result := NewCommandSet(Lease, FOwner, ASavepointName, AOp);
 end;
 
 function TSqlDirectConnection.Prepare(const ASql: string): TSqlStatement;
 begin
   RequireOpen('prepare');
+  RequireNoTx('prepare');
   Result := TSqlDirectStatement.Create(Self, ASql, FPattern);
 end;
 
@@ -1510,6 +1697,7 @@ function TSqlDirectConnection.PrepareBatch(
   const ASql: string): TBatchStatement;
 begin
   RequireOpen('prepare');
+  RequireNoTx('prepare');
   Result := TSqlDirectBatch.Create(Self, ASql, FPattern);
 end;
 
@@ -1517,7 +1705,9 @@ function TSqlDirectConnection.Exec(const ASql: string;
   const AParams: array of TSqlParam;
   const AOp: TSqlOperation): TSqlCommandResult;
 begin
-  Result := ExecSnapshot(ParamsSnapshot(ASql, FPattern, AParams), AOp);
+  RequireNoTx('exec');
+  Result := ExecSnapshot(ParamsSnapshot(FOwner, ASql, FPattern,
+    AParams), AOp);
 end;
 
 function TSqlDirectConnection.Query(const ASql: string;
@@ -1526,7 +1716,9 @@ function TSqlDirectConnection.Query(const ASql: string;
 var
   Cursor: TSqlDriverCursor;
 begin
-  Cursor := OpenSnapshot(ParamsSnapshot(ASql, FPattern, AParams), AOp);
+  RequireNoTx('query');
+  Cursor := OpenSnapshot(ParamsSnapshot(FOwner, ASql, FPattern,
+    AParams), AOp);
   Result := TSqlDirectRowSet.Create(Self, Cursor, FGuard, AOp);
   CursorOpened();
 end;
@@ -1546,23 +1738,62 @@ end;
 function TSqlDirectConnection.BeginTransaction(
   const AOptions: TSqlTxOptions;
   const AOp: TSqlOperation): TSqlTransaction;
+var
+  Tx: TSqlDirectTransaction;
 begin
-  raise NotYet('TSqlDirectConnection.BeginTransaction (card T1)');
+  RequireOpen('begin');
+  RequireIdle('begin');
+  RequireNoTx('begin');
+  { Apply the requested isolation and read-only intent on the existing
+    checkout before any user SQL runs; an unsupported guarantee is
+    rejected here by the driver. }
+  FSession.BeginTx(AOptions, AOp);
+  Tx := TSqlDirectTransaction.Create(Self, FPattern);
+  FTx := Tx;
+  Result := Tx;
 end;
 
 function TSqlDirectConnection.Capability(
   AFactory: TSqlCapabilityFactory): TSqlCapability;
 begin
-  raise NotYet('TSqlDirectConnection.Capability');
+  RequireOpen('capability');
+  if AFactory = nil then
+    raise ESqlBindingError.Create('Capability factory is nil',
+      'blaise-sql', 'capability', '', 0, sdUsable);
+  FGuard.Check();
+  Result := AFactory.CreateCapability(FGuard);
 end;
 
 procedure TSqlDirectConnection.Close;
+var
+  Tx: TSqlDirectTransaction;
 begin
   if FClosed then
     Exit;
   FClosed := True;
+  if (FSession = nil) or (FGuard = nil) then
+    Exit;
+  Tx := FTx;
+  FTx := nil;
+  if Tx <> nil then
+  begin
+    Tx.FParentGone := True;
+    try
+      Tx.FTracker.MarkRolledBack();
+    except
+      on E: Exception do
+      begin
+      end;
+    end;
+  end;
   FGuard.Revoke();
-  FSession.Discard();
+  try
+    FSession.Discard();
+  except
+    on E: Exception do
+    begin
+    end;
+  end;
 end;
 
 { TSqlDirectStatement }
@@ -1572,7 +1803,24 @@ constructor TSqlDirectStatement.Create(AConn: TSqlDirectConnection;
 begin
   inherited Create();
   FConn := AConn;
+  FTxTracker := nil;
   InitBindings(AConn.FOwner, ASql, APattern);
+end;
+
+constructor TSqlDirectStatement.CreateOwned(
+  AConn: TSqlDirectConnection; AOwner: TSqlOwner; ATx: TSqlTxTracker;
+  const ASql: string; APattern: TSqlNamedVariablePattern);
+begin
+  inherited Create();
+  FConn := AConn;
+  FTxTracker := ATx;
+  InitBindings(AOwner, ASql, APattern);
+end;
+
+procedure TSqlDirectStatement.RequireTxUsable(const AOp: string);
+begin
+  if FTxTracker <> nil then
+    FTxTracker.CheckUsable(AOp);
 end;
 
 function TSqlDirectStatement.Query: TSqlRowSet;
@@ -1581,6 +1829,7 @@ var
   Op: TSqlOperation;
 begin
   Op := SqlNoDeadline();
+  RequireTxUsable('query');
   Cursor := FConn.OpenSnapshot(Snapshot(), Op);
   Result := TSqlDirectRowSet.Create(FConn, Cursor, FConn.FGuard, Op);
   FConn.CursorOpened();
@@ -1590,20 +1839,56 @@ function TSqlDirectStatement.Query(const AOp: TSqlOperation): TSqlRowSet;
 var
   Cursor: TSqlDriverCursor;
 begin
+  RequireTxUsable('query');
   Cursor := FConn.OpenSnapshot(Snapshot(), AOp);
   Result := TSqlDirectRowSet.Create(FConn, Cursor, FConn.FGuard, AOp);
   FConn.CursorOpened();
 end;
 
 function TSqlDirectStatement.Exec: TSqlCommandResult;
+var
+  Op: TSqlOperation;
 begin
-  Result := FConn.ExecSnapshot(Snapshot(), SqlNoDeadline());
+  Op := SqlNoDeadline();
+  RequireTxUsable('exec');
+  try
+    Result := FConn.ExecSnapshot(Snapshot(), Op);
+  except
+    on E: EFiberCancelled do
+    begin
+      if FTxTracker <> nil then
+        FTxTracker.NoteCommandFailure();
+      raise;
+    end;
+    on E: Exception do
+    begin
+      if FTxTracker <> nil then
+        FTxTracker.NoteCommandFailure();
+      raise;
+    end;
+  end;
 end;
 
 function TSqlDirectStatement.Exec(
   const AOp: TSqlOperation): TSqlCommandResult;
 begin
-  Result := FConn.ExecSnapshot(Snapshot(), AOp);
+  RequireTxUsable('exec');
+  try
+    Result := FConn.ExecSnapshot(Snapshot(), AOp);
+  except
+    on E: EFiberCancelled do
+    begin
+      if FTxTracker <> nil then
+        FTxTracker.NoteCommandFailure();
+      raise;
+    end;
+    on E: Exception do
+    begin
+      if FTxTracker <> nil then
+        FTxTracker.NoteCommandFailure();
+      raise;
+    end;
+  end;
 end;
 
 { TSqlDirectBatch }
@@ -1613,7 +1898,723 @@ constructor TSqlDirectBatch.Create(AConn: TSqlDirectConnection;
 begin
   inherited Create();
   FConn := AConn;
+  FTxTracker := nil;
   InitBindings(AConn.FOwner, ASql, APattern);
+end;
+
+constructor TSqlDirectBatch.CreateOwned(AConn: TSqlDirectConnection;
+  AOwner: TSqlOwner; ATx: TSqlTxTracker; const ASql: string;
+  APattern: TSqlNamedVariablePattern);
+begin
+  inherited Create();
+  FConn := AConn;
+  FTxTracker := ATx;
+  InitBindings(AOwner, ASql, APattern);
+end;
+
+procedure TSqlDirectBatch.RequireTxUsable(const AOp: string);
+begin
+  if FTxTracker <> nil then
+    FTxTracker.CheckUsable(AOp);
+end;
+
+{ S2 batch dispatch on a direct checkout: pure preflight of every
+  queued entry with the queue intact (zero sends on rejection), then
+  detach and bind-plus-dispatch (optional driver batch path, else
+  one Exec per entry in order). A failure consumes the queue without
+  replay and reports the acknowledged count plus the zero-based
+  entry index when known; cancellation propagates untouched. }
+function TSqlDirectBatch.RunEntries(
+  const AEntries: TSqlStatementSnapshotArray;
+  const AOp: TSqlOperation): TSqlCommandResults;
+var
+  Bound: array of TSqlBoundCommand;
+  I: Int;
+begin
+  Result := nil;
+  SetLength(Bound, Length(AEntries));
+  for I := 0 to High(AEntries) do
+  begin
+    try
+      Bound[I] := SqlBindEntry(FConn.FSession, AEntries[I], AOp);
+    except
+      on E: Exception do
+      begin
+        if FTxTracker <> nil then
+          FTxTracker.NoteCommandFailure();
+        SqlNoteBatchFailure(E, I, 0);
+        raise;
+      end;
+    end;
+  end;
+  try
+    Result := SqlRunBatchEntries(FConn.FSession, Bound, AOp);
+  except
+    on E: Exception do
+    begin
+      if FTxTracker <> nil then
+        FTxTracker.NoteCommandFailure();
+      raise;
+    end;
+  end;
+end;
+
+function TSqlDirectBatch.Exec: TSqlCommandResults;
+begin
+  Result := RunOp(SqlNoDeadline());
+end;
+
+function TSqlDirectBatch.Exec(
+  const AOp: TSqlOperation): TSqlCommandResults;
+begin
+  Result := RunOp(AOp);
+end;
+
+function TSqlDirectBatch.RunOp(
+  const AOp: TSqlOperation): TSqlCommandResults;
+var
+  Entries: TSqlStatementSnapshotArray;
+  I: Int;
+begin
+  RequireTxUsable('batch-exec');
+  FConn.RequireOpen('batch-exec');
+  FConn.RequireIdle('batch-exec');
+  if Length(FBindings) > 0 then
+    raise ESqlBindingError.Create(
+      'Batch has an unfinished entry: call AddBatch() before Exec()',
+      'blaise-sql', 'batch-exec', '', 0, sdUsable);
+  for I := 0 to High(FQueue) do
+    SqlValidateEntryPure(FQueue[I]);
+  Entries := DetachQueue();
+  Result := RunEntries(Entries, AOp);
+end;
+
+{ TSqlDirectTransaction }
+
+constructor TSqlDirectTransaction.Create(AConn: TSqlDirectConnection;
+  APattern: TSqlNamedVariablePattern);
+begin
+  inherited Create();
+  FConn := AConn;
+  FOwner := TSqlOwner.Create(NextOwnerId());
+  FPattern := APattern;
+  FTracker := TSqlTxTracker.Create();
+  FSavepoints := TSqlSavepointTracker.Create();
+  FParentGone := False;
+end;
+
+destructor TSqlDirectTransaction.Destroy;
+begin
+  try
+    Close();
+  except
+    on E: Exception do
+    begin
+    end;
+  end;
+  FSavepoints.Free();
+  FTracker.Free();
+  FOwner.Free();
+  inherited Destroy();
+end;
+
+procedure TSqlDirectTransaction.CheckParent(const AOperation: string);
+begin
+  if FParentGone or FConn.FClosed or (FConn.FTx <> Self) then
+    raise ESqlStateError.Create(
+      'Transaction handle is no longer usable', 'blaise-sql',
+      AOperation, '', 0, sdRetire);
+end;
+
+procedure TSqlDirectTransaction.CheckUsable(const AOperation: string);
+begin
+  CheckParent(AOperation);
+  FTracker.CheckUsable(AOperation);
+end;
+
+procedure TSqlDirectTransaction.DetachFromParent;
+begin
+  if (not FParentGone) and (FConn.FTx = Self) then
+    FConn.FTx := nil;
+  FSavepoints.InvalidateAll();
+end;
+
+procedure TSqlDirectTransaction.PoisonParentOnUnknown;
+begin
+  DetachFromParent();
+  FConn.FClosed := True;
+  FConn.FGuard.Revoke();
+  try
+    FConn.FSession.Discard();
+  except
+    on E: Exception do
+    begin
+    end;
+  end;
+end;
+
+procedure TSqlDirectTransaction.DoRollbackCleanup(
+  const AOp: TSqlOperation);
+begin
+  NonCancellable(procedure
+    begin
+      FConn.FSession.Rollback(AOp);
+    end);
+end;
+
+function TSqlDirectTransaction.GetNamedVariablePattern:
+  TSqlNamedVariablePattern;
+begin
+  Result := FPattern;
+end;
+
+function TSqlDirectTransaction.GetState: TSqlTxState;
+begin
+  Result := FTracker.State;
+end;
+
+function TSqlDirectTransaction.CreateCommandSet: TSqlCommandSet;
+var
+  Lease: TSqlDirectJoinedLease;
+begin
+  CheckUsable('create-command-set');
+  Lease := TSqlDirectJoinedLease.Create(Self, '');
+  Result := NewCommandSet(Lease, FOwner, '', SqlNoDeadline());
+end;
+
+function TSqlDirectTransaction.CreateCommandSet(
+  const ASavepointName: string): TSqlCommandSet;
+var
+  Lease: TSqlDirectJoinedLease;
+begin
+  { Named overloads reject an empty name up front (and enforce
+    the portable length limit) with zero driver calls. }
+  SqlCheckSavepointName(ASavepointName);
+  CheckUsable('create-command-set');
+  Lease := TSqlDirectJoinedLease.Create(Self, ASavepointName);
+  Result := NewCommandSet(Lease, FOwner, ASavepointName,
+    SqlNoDeadline());
+end;
+
+function TSqlDirectTransaction.CreateCommandSet(
+  const ASavepointName: string;
+  const AOp: TSqlOperation): TSqlCommandSet;
+var
+  Lease: TSqlDirectJoinedLease;
+begin
+  { Named overloads reject an empty name up front (and enforce
+    the portable length limit) with zero driver calls. }
+  SqlCheckSavepointName(ASavepointName);
+  CheckUsable('create-command-set');
+  Lease := TSqlDirectJoinedLease.Create(Self, ASavepointName);
+  Result := NewCommandSet(Lease, FOwner, ASavepointName, AOp);
+end;
+
+function TSqlDirectTransaction.Prepare(
+  const ASql: string): TSqlStatement;
+begin
+  CheckUsable('prepare');
+  Result := TSqlDirectStatement.CreateOwned(FConn, FOwner, FTracker,
+    ASql, FPattern);
+end;
+
+function TSqlDirectTransaction.PrepareBatch(
+  const ASql: string): TBatchStatement;
+begin
+  CheckUsable('prepare');
+  Result := TSqlDirectBatch.CreateOwned(FConn, FOwner, FTracker, ASql,
+    FPattern);
+end;
+
+function TSqlDirectTransaction.Exec(const ASql: string;
+  const AParams: array of TSqlParam;
+  const AOp: TSqlOperation): TSqlCommandResult;
+begin
+  CheckUsable('exec');
+  FConn.RequireOpen('exec');
+  FConn.RequireIdle('exec');
+  try
+    Result := FConn.FPort.ExecCommand(FOwner, FConn.FGuard,
+      ParamsSnapshot(FOwner, ASql, FPattern, AParams), AOp);
+  except
+    on E: Exception do
+    begin
+      FTracker.NoteCommandFailure();
+      raise;
+    end;
+  end;
+end;
+
+function TSqlDirectTransaction.Query(const ASql: string;
+  const AParams: array of TSqlParam;
+  const AOp: TSqlOperation): TSqlRowSet;
+var
+  Cursor: TSqlDriverCursor;
+begin
+  CheckUsable('query');
+  FConn.RequireOpen('query');
+  FConn.RequireIdle('query');
+  try
+    Cursor := FConn.FPort.OpenCursor(FOwner, FConn.FGuard,
+      ParamsSnapshot(FOwner, ASql, FPattern, AParams), AOp);
+  except
+    on E: Exception do
+    begin
+      FTracker.NoteCommandFailure();
+      raise;
+    end;
+  end;
+  Result := TSqlDirectRowSet.Create(FConn, Cursor, FConn.FGuard, AOp);
+  FConn.CursorOpened();
+end;
+
+function TSqlDirectTransaction.Capability(
+  AFactory: TSqlCapabilityFactory): TSqlCapability;
+begin
+  CheckUsable('capability');
+  if AFactory = nil then
+    raise ESqlBindingError.Create('Capability factory is nil',
+      'blaise-sql', 'capability', '', 0, sdUsable);
+  FConn.FGuard.Check();
+  Result := AFactory.CreateCapability(FConn.FGuard);
+end;
+
+procedure TSqlDirectTransaction.Commit(const AOp: TSqlOperation);
+begin
+  CheckParent('commit');
+  FTracker.CheckCommitAllowed('commit');
+  FConn.RequireOpen('commit');
+  FConn.RequireIdle('commit');
+  try
+    FConn.FSession.Commit(AOp);
+  except
+    on E: ESqlUnknownOutcomeError do
+    begin
+      FTracker.MarkUnknown();
+      PoisonParentOnUnknown();
+      raise;
+    end;
+    on E: EFiberCancelled do
+    begin
+      FTracker.NoteCommandFailure();
+      raise;
+    end;
+    on E: Exception do
+    begin
+      FTracker.NoteCommandFailure();
+      raise;
+    end;
+  end;
+  FTracker.MarkCommitted();
+  DetachFromParent();
+end;
+
+{ Rollback on a finished handle raises: the handle is unusable
+  after its transaction completed (only Close is harmless after a
+  terminal outcome). }
+procedure TSqlDirectTransaction.Rollback(const AOp: TSqlOperation);
+begin
+  CheckParent('rollback');
+  if (FTracker.State <> stActive) and
+    (FTracker.State <> stRollbackRequired) then
+    Exit;
+  FConn.FSession.Rollback(AOp);
+  FTracker.MarkRolledBack();
+  DetachFromParent();
+end;
+
+procedure TSqlDirectTransaction.Close;
+var
+  Op: TSqlOperation;
+begin
+  if (FTracker.State <> stActive) and
+    (FTracker.State <> stRollbackRequired) then
+    Exit;
+  if FParentGone or FConn.FClosed then
+  begin
+    FTracker.MarkRolledBack();
+    DetachFromParent();
+    Exit;
+  end;
+  Op := SqlNoDeadline();
+  try
+    DoRollbackCleanup(Op);
+  except
+    on E: Exception do
+    begin
+      PoisonParentOnUnknown();
+      FTracker.MarkRolledBack();
+      raise;
+    end;
+  end;
+  FTracker.MarkRolledBack();
+  DetachFromParent();
+end;
+
+{ TSqlDirectSetLease }
+
+constructor TSqlDirectSetLease.Create(AConn: TSqlDirectConnection);
+begin
+  inherited Create();
+  FConn := AConn;
+  FTxBegun := False;
+end;
+
+function TSqlDirectSetLease.LeaseSession: TSqlDriverSession;
+begin
+  Result := FConn.FSession;
+end;
+
+function TSqlDirectSetLease.LeaseGuard: TSqlLeaseGuard;
+begin
+  Result := FConn.FGuard;
+end;
+
+function TSqlDirectSetLease.IsJoined: Boolean;
+begin
+  Result := False;
+end;
+
+procedure TSqlDirectSetLease.EnsureAcquired(const AOp: TSqlOperation);
+begin
+  FConn.RequireOpen('exec');
+  FConn.RequireIdle('exec');
+  FConn.RequireNoTx('exec');
+  FConn.FSetBusy := True;
+end;
+
+procedure TSqlDirectSetLease.BeginOwnedTx(const AOp: TSqlOperation);
+begin
+  if FTxBegun then
+    raise ESqlStateError.Create(
+      'Set-owned transaction already began', 'blaise-sql',
+      'begin', '', 0, sdUsable);
+  { The reservation (factory checks plus EnsureAcquired) already
+    verified parent idleness; re-checking it here would reject the
+    set's own reservation. }
+  FConn.RequireOpen('begin');
+  FConn.RequireNoTx('begin');
+  FConn.FSession.BeginTx(SqlDefaultTxOptions(), AOp);
+  FTxBegun := True;
+end;
+
+procedure TSqlDirectSetLease.CommitOwnedTx(const AOp: TSqlOperation);
+begin
+  FConn.FSession.Commit(AOp);
+  FTxBegun := False;
+end;
+
+procedure TSqlDirectSetLease.RollbackOwnedTx(const AOp: TSqlOperation);
+begin
+  if not FTxBegun then
+    Exit;
+  try
+    NonCancellable(procedure
+      begin
+        FConn.FSession.Rollback(AOp);
+      end);
+  finally
+    FTxBegun := False;
+  end;
+end;
+
+function TSqlDirectSetLease.HasSavepoint: Boolean;
+begin
+  Result := False;
+end;
+
+function TSqlDirectSetLease.SavepointName: string;
+begin
+  Result := '';
+end;
+
+procedure TSqlDirectSetLease.EstablishSavepoint(const AOp: TSqlOperation);
+begin
+  raise ESqlStateError.Create(
+    'Unnamed set lease has no savepoint', 'blaise-sql',
+    'savepoint', '', 0, sdUsable);
+end;
+
+procedure TSqlDirectSetLease.RecoverToSavepoint(const AOp: TSqlOperation);
+begin
+  raise ESqlStateError.Create(
+    'Unnamed set lease has no savepoint', 'blaise-sql',
+    'savepoint', '', 0, sdUsable);
+end;
+
+procedure TSqlDirectSetLease.ReleaseSavepointScope(
+  const AOp: TSqlOperation);
+begin
+  raise ESqlStateError.Create(
+    'Unnamed set lease has no savepoint', 'blaise-sql',
+    'savepoint', '', 0, sdUsable);
+end;
+
+procedure TSqlDirectSetLease.AbandonSavepointScope(
+  const AOp: TSqlOperation);
+begin
+  raise ESqlStateError.Create(
+    'Unnamed set lease has no savepoint', 'blaise-sql',
+    'savepoint', '', 0, sdUsable);
+end;
+
+procedure TSqlDirectSetLease.NoteJoinedFailure;
+begin
+end;
+
+function TSqlDirectSetLease.LeaseLive: Boolean;
+begin
+  Result := not FConn.FClosed;
+end;
+
+procedure TSqlDirectSetLease.ReleaseLease;
+begin
+  try
+    RollbackOwnedTx(SqlNoDeadline());
+  except
+    on E: Exception do
+    begin
+    end;
+  end;
+  FConn.FSetBusy := False;
+end;
+
+procedure TSqlDirectSetLease.RetireLease(
+  ADisposition: TSqlSessionDisposition);
+begin
+  FTxBegun := False;
+  FConn.FSetBusy := False;
+  FConn.FClosed := True;
+  FConn.FGuard.Revoke();
+  try
+    FConn.FSession.Discard();
+  except
+    on E: Exception do
+    begin
+    end;
+  end;
+end;
+
+{ TSqlDirectNamedSetLease }
+
+constructor TSqlDirectNamedSetLease.Create(
+  AConn: TSqlDirectConnection; const AName: string);
+begin
+  inherited Create(AConn);
+  FName := AName;
+  FEstablished := False;
+end;
+
+function TSqlDirectNamedSetLease.HasSavepoint: Boolean;
+begin
+  Result := True;
+end;
+
+function TSqlDirectNamedSetLease.SavepointName: string;
+begin
+  Result := FName;
+end;
+
+procedure TSqlDirectNamedSetLease.EstablishSavepoint(
+  const AOp: TSqlOperation);
+begin
+  if FEstablished then
+    raise ESqlStateError.Create('Savepoint already established',
+      'blaise-sql', 'savepoint', '', 0, sdUsable);
+  FConn.FSession.CreateSavepoint(FName, AOp);
+  FEstablished := True;
+end;
+
+procedure TSqlDirectNamedSetLease.RecoverToSavepoint(
+  const AOp: TSqlOperation);
+begin
+  raise ESqlStateError.Create(
+    'Owned set lease recovers through full rollback', 'blaise-sql',
+    'savepoint', '', 0, sdUsable);
+end;
+
+procedure TSqlDirectNamedSetLease.ReleaseSavepointScope(
+  const AOp: TSqlOperation);
+begin
+  if not FEstablished then
+    Exit;
+  FConn.FSession.ReleaseSavepoint(FName, AOp);
+  FEstablished := False;
+end;
+
+procedure TSqlDirectNamedSetLease.AbandonSavepointScope(
+  const AOp: TSqlOperation);
+begin
+  if not FEstablished then
+    Exit;
+  try
+    try
+      FConn.FSession.RollbackToSavepoint(FName, AOp);
+    except
+      on E: Exception do
+      begin
+      end;
+    end;
+    try
+      FConn.FSession.ReleaseSavepoint(FName, AOp);
+    except
+      on E: Exception do
+      begin
+      end;
+    end;
+  finally
+    FEstablished := False;
+  end;
+end;
+
+{ TSqlDirectJoinedLease }
+
+constructor TSqlDirectJoinedLease.Create(
+  ATx: TSqlDirectTransaction; const AName: string);
+begin
+  inherited Create();
+  FTx := ATx;
+  FName := AName;
+end;
+
+function TSqlDirectJoinedLease.LeaseSession: TSqlDriverSession;
+begin
+  Result := FTx.FConn.FSession;
+end;
+
+function TSqlDirectJoinedLease.LeaseGuard: TSqlLeaseGuard;
+begin
+  Result := FTx.FConn.FGuard;
+end;
+
+function TSqlDirectJoinedLease.IsJoined: Boolean;
+begin
+  Result := True;
+end;
+
+procedure TSqlDirectJoinedLease.EnsureAcquired(const AOp: TSqlOperation);
+begin
+  FTx.CheckUsable('exec');
+  FTx.FConn.RequireOpen('exec');
+  FTx.FConn.RequireIdle('exec');
+end;
+
+procedure TSqlDirectJoinedLease.BeginOwnedTx(const AOp: TSqlOperation);
+begin
+end;
+
+procedure TSqlDirectJoinedLease.CommitOwnedTx(const AOp: TSqlOperation);
+begin
+end;
+
+procedure TSqlDirectJoinedLease.RollbackOwnedTx(const AOp: TSqlOperation);
+begin
+end;
+
+function TSqlDirectJoinedLease.HasSavepoint: Boolean;
+begin
+  Result := FName <> '';
+end;
+
+function TSqlDirectJoinedLease.SavepointName: string;
+begin
+  Result := FName;
+end;
+
+procedure TSqlDirectJoinedLease.EstablishSavepoint(
+  const AOp: TSqlOperation);
+begin
+  FTx.FSavepoints.Register(FName);
+  try
+    FTx.FConn.FSession.CreateSavepoint(FName, AOp);
+  except
+    on E: Exception do
+    begin
+      FTx.FSavepoints.Unregister(FName);
+      raise;
+    end;
+  end;
+end;
+
+procedure TSqlDirectJoinedLease.RecoverToSavepoint(
+  const AOp: TSqlOperation);
+begin
+  FTx.FConn.FSession.RollbackToSavepoint(FName, AOp);
+  try
+    FTx.FConn.FSession.ReleaseSavepoint(FName, AOp);
+  except
+    on E: Exception do
+    begin
+      raise ESqlSavepointReleaseError.Create(
+        'Savepoint release failed after a successful rollback-to; ' +
+        'the caller transaction recovered and remains usable: ' +
+        E.Message, 'blaise-sql', 'release-savepoint', '', 0,
+        sdUsable);
+    end;
+  end;
+  FTx.FSavepoints.Unregister(FName);
+end;
+
+procedure TSqlDirectJoinedLease.ReleaseSavepointScope(
+  const AOp: TSqlOperation);
+begin
+  FTx.FConn.FSession.ReleaseSavepoint(FName, AOp);
+  FTx.FSavepoints.Unregister(FName);
+end;
+
+procedure TSqlDirectJoinedLease.AbandonSavepointScope(
+  const AOp: TSqlOperation);
+var
+  RolledBack: Boolean;
+begin
+  RolledBack := False;
+  try
+    FTx.FConn.FSession.RollbackToSavepoint(FName, AOp);
+    RolledBack := True;
+  except
+    on E: Exception do
+    begin
+    end;
+  end;
+  if RolledBack then
+  begin
+    try
+      FTx.FConn.FSession.ReleaseSavepoint(FName, AOp);
+    except
+      on E: Exception do
+        RolledBack := False;
+    end;
+  end;
+  if RolledBack then
+    FTx.FSavepoints.Unregister(FName);
+end;
+
+procedure TSqlDirectJoinedLease.NoteJoinedFailure;
+begin
+  FTx.FTracker.NoteCommandFailure();
+end;
+
+function TSqlDirectJoinedLease.LeaseLive: Boolean;
+begin
+  try
+    FTx.CheckUsable('exec');
+  except
+    on E: Exception do
+    begin
+      Result := False;
+      Exit;
+    end;
+  end;
+  Result := not FTx.FConn.FClosed;
+end;
+
+procedure TSqlDirectJoinedLease.ReleaseLease;
+begin
+end;
+
+procedure TSqlDirectJoinedLease.RetireLease(
+  ADisposition: TSqlSessionDisposition);
+begin
 end;
 
 { TSqlDirectRow }

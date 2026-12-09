@@ -58,11 +58,14 @@ type
   { Immutable snapshot of one logical command: the caller's SQL, the
     named-variable pattern captured at prepare time, and the owned bindings
     in bind order. Snapshots are detached from the mutable statement, so
-    rebinding after Add leaves queued entries intact. }
+    rebinding after Add leaves queued entries intact. Owner is the handle
+    that prepared the snapshot (pool, connection or transaction); command
+    sets compare it to reject mixed-owner additions. }
   TSqlStatementSnapshot = record
     Sql: string;
     Pattern: TSqlNamedVariablePattern;
     Bindings: array of TSqlBinding;
+    Owner: TSqlOwner;
   end;
 
   { Internal guarded execution port. The direct-connection route (card X1)
@@ -123,6 +126,68 @@ procedure SqlValidateBindings(const AMarkers: TStringArray;
   const ABindings: array of TSqlBinding);
 
 type
+{ Shared T1 transaction state machine. Both the direct and the pooled
+  transaction handle use this so the active, rollback-required,
+  committed, rolled-back and unknown states behave identically. Any
+  command failure (including cancellation) moves an active transaction
+  to rollback-required; terminal states never change again. }
+TSqlTxTracker = class
+private
+  FState: TSqlTxState;
+public
+  constructor Create;
+  property State: TSqlTxState read FState;
+  { Raise ESqlStateError unless the transaction can still run commands
+    (active or rollback-required). }
+  procedure CheckUsable(const AOperation: string);
+  { Raise ESqlStateError unless the transaction may commit now: an
+    active transaction commits, a rollback-required one must roll
+    back first, and a finished one is unusable. }
+  procedure CheckCommitAllowed(const AOperation: string);
+  { Record a failed or cancelled command: an active transaction
+    becomes rollback-required. Never raises. }
+  procedure NoteCommandFailure;
+  procedure MarkCommitted;
+  procedure MarkRolledBack;
+  procedure MarkUnknown;
+end;
+
+{ Reject an empty or over-long savepoint name before any driver call.
+  The driver quotes the name on the wire; the core enforces only the
+  portable shape (non-empty, at most 63 characters). }
+procedure SqlCheckSavepointName(const AName: string);
+
+{ Pure per-entry preflight shared by batch and command-set paths: caller
+  SQL check, marker lex, native-marker ambiguity check and binding
+  validation. No driver call, so a rejection sends nothing. }
+procedure SqlValidateEntryPure(const ASnap: TSqlStatementSnapshot);
+
+{ Driver preflight for one already pure-validated entry: BindCommand
+  plus the transactional eligibility check. May raise a pre-send
+  failure before any Exec reaches the wire. }
+function SqlBindEntry(ASession: TSqlDriverSession;
+  const ASnap: TSqlStatementSnapshot;
+  const AOp: TSqlOperation): TSqlBoundCommand;
+
+{ Dispatch already-bound entries: the optional driver batch path for a
+  nonempty list, otherwise one Exec per entry in order. Returns an
+  owned result list with one entry per input. An empty input returns
+  an empty list without touching the driver. On failure the list is
+  freed and the zero-based batch entry index plus the acknowledged
+  count are recorded on the error when known (a driver-path failure
+  carries neither); EFiberCancelled propagates untouched. }
+function SqlRunBatchEntries(ASession: TSqlDriverSession;
+  const ABound: array of TSqlBoundCommand;
+  const AOp: TSqlOperation): TSqlCommandResults;
+
+{ Record the dispatch context on a SQL error without touching its
+  message or class: the zero-based command index for a command-set
+  failure, or the entry index plus acknowledged count for a batch
+  failure. Non-SQL exceptions pass through unchanged. }
+procedure SqlNoteCommandFailure(E: Exception; ACommand: Int);
+procedure SqlNoteBatchFailure(E: Exception; AEntry, AAcked: Int);
+
+type
   { Guarded session-bound port. One instance wraps the physical session
     of one checkout; every call checks the lease guard, runs the core
     preflight (user-SQL check, marker lex, binding validation), hands
@@ -147,6 +212,9 @@ type
 function NextOwnerId: Int64;
 
 implementation
+
+uses
+  async.fibers;
 
 type
   { Single-pass dialect-aware scanner. Collects the distinct shared
@@ -699,6 +767,180 @@ var
   Ordered: TSqlValueArray;
 begin
   Ordered := SqlOrderBinds(AMarkers, ABindings);
+end;
+
+{ TSqlTxTracker }
+
+constructor TSqlTxTracker.Create;
+begin
+  inherited Create();
+  FState := stActive;
+end;
+
+procedure TSqlTxTracker.CheckUsable(const AOperation: string);
+begin
+  if (FState <> stActive) and (FState <> stRollbackRequired) then
+    raise ESqlStateError.Create(
+      'Transaction handle is no longer usable', 'blaise-sql',
+      AOperation, '', 0, sdRetire);
+end;
+
+procedure TSqlTxTracker.CheckCommitAllowed(const AOperation: string);
+begin
+  if FState = stRollbackRequired then
+    raise ESqlStateError.Create(
+      'Transaction requires rollback after a failed command; commit is ' +
+      'not allowed', 'blaise-sql', AOperation, '', 0, sdUsable);
+  CheckUsable(AOperation);
+end;
+
+procedure TSqlTxTracker.NoteCommandFailure;
+begin
+  if FState = stActive then
+    FState := stRollbackRequired;
+end;
+
+procedure TSqlTxTracker.MarkCommitted;
+begin
+  FState := stCommitted;
+end;
+
+procedure TSqlTxTracker.MarkRolledBack;
+begin
+  FState := stRolledBack;
+end;
+
+procedure TSqlTxTracker.MarkUnknown;
+begin
+  FState := stUnknown;
+end;
+
+procedure SqlCheckSavepointName(const AName: string);
+begin
+  if AName = '' then
+  begin
+    FailBindCore('savepoint',
+      'Savepoint name must not be empty');
+    Exit;
+  end;
+  if Length(AName) > 63 then
+  begin
+    FailBindCore('savepoint',
+      'Savepoint name exceeds the 63-character portable limit: ' +
+      AName);
+    Exit;
+  end;
+end;
+
+procedure SqlValidateEntryPure(const ASnap: TSqlStatementSnapshot);
+var
+  Markers: TStringArray;
+begin
+  SqlCheckUserSql(ASnap.Sql);
+  Markers := SqlLexMarkers(ASnap.Sql, ASnap.Pattern);
+  if (Length(Markers) > 0) and
+    SqlHasNativeMarkers(ASnap.Sql, ASnap.Pattern) then
+  begin
+    FailBindCore('preflight',
+      'Ambiguous bind markers: shared and native markers cannot mix');
+    Exit;
+  end;
+  SqlValidateBindings(Markers, ASnap.Bindings);
+end;
+
+function SqlBindEntry(ASession: TSqlDriverSession;
+  const ASnap: TSqlStatementSnapshot;
+  const AOp: TSqlOperation): TSqlBoundCommand;
+begin
+  Result := ASession.BindCommand(ASnap.Sql, ASnap.Pattern,
+    ASnap.Bindings);
+  ASession.CheckTransactional(Result, AOp);
+end;
+
+procedure SqlNoteCommandFailure(E: Exception; ACommand: Int);
+begin
+  if E is ESqlError then
+    ESqlError(E).CommandIndex := ACommand;
+end;
+
+procedure SqlNoteBatchFailure(E: Exception; AEntry, AAcked: Int);
+begin
+  if E is ESqlError then
+  begin
+    ESqlError(E).EntryIndex := AEntry;
+    ESqlError(E).AckedEntries := AAcked;
+  end;
+end;
+
+function SqlRunBatchEntries(ASession: TSqlDriverSession;
+  const ABound: array of TSqlBoundCommand;
+  const AOp: TSqlOperation): TSqlCommandResults;
+var
+  Results: TSqlCommandResults;
+  Batched: TSqlCommandResults;
+  I: Int;
+  UsedDriverPath: Boolean;
+begin
+  Result := TSqlCommandResults.Create();
+  if Length(ABound) = 0 then
+    Exit;
+  { The optional driver path runs the whole batch itself. A failure
+    there carries no per-entry acknowledgement, so it propagates
+    unprefixed ("when known" does not apply). }
+  try
+    if ASession.TryExecBatch(ABound, AOp, Batched) then
+      UsedDriverPath := True
+    else
+      UsedDriverPath := False;
+  except
+    on E: Exception do
+    begin
+      Result.Free();
+      raise;
+    end;
+  end;
+  if UsedDriverPath then
+  begin
+    try
+      if (Batched = nil) or (Batched.Count <> Length(ABound)) then
+        raise ESqlBindingError.Create(
+          'Driver batch hook accepted ' + IntToStr(Length(ABound)) +
+          ' entries but did not return one result per entry',
+          'blaise-sql', 'batch', '', 0, sdUsable);
+      for I := 0 to Batched.Count - 1 do
+        Result.Add(Batched[I]);
+      Batched.Free();
+    except
+      on E: Exception do
+      begin
+        if Batched <> nil then
+          Batched.Free();
+        Result.Free();
+        raise;
+      end;
+    end;
+    Exit;
+  end;
+  I := 0;
+  while I <= High(ABound) do
+  begin
+    try
+      Result.Add(ASession.Exec(ABound[I], AOp));
+    except
+      on E: EFiberCancelled do
+      begin
+        Result.Free();
+        raise;
+      end;
+      on E: Exception do
+      begin
+        SqlNoteBatchFailure(E, I, I);
+        Result.Free();
+        raise;
+      end;
+    end;
+    I := I + 1;
+  end;
 end;
 
 { TSqlSessionPort }

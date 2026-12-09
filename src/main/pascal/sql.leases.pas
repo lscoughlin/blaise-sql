@@ -50,6 +50,10 @@ type
     destructor Destroy; override;
     property Guard: TSqlLeaseGuard read FGuard;
     property Owner: TSqlOwner read FOwner;
+    { The physical session behind this checkout. Core pool,
+      transaction and command-set paths build their guarded session
+      port on it; the checkout's guard still gates every operation. }
+    property DriverSession: TSqlDriverSession read FSession;
     property Generation: Int64 read FGeneration;
     property State: TSqlLeaseState read FState;
     property Disposition: TSqlSessionDisposition read FDisposition;
