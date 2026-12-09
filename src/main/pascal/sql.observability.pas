@@ -2868,13 +2868,23 @@ end;
 procedure TSqlObservedCommandSet.Add(
   const AStatement: TSqlStatement);
 begin
-  FInner.Add(AStatement);
+  { POST-O6: unwrap observed members to their retained ordinary
+    handles. The inner set validates ownership against the ordinary
+    owner, which the observed wrapper shares through its inner
+    handle; ordinary members pass through untouched. }
+  if AStatement is TSqlObservedStatement then
+    FInner.Add(TSqlObservedStatement(AStatement).FStmt)
+  else
+    FInner.Add(AStatement);
   FAdds := FAdds + 1;
 end;
 
 procedure TSqlObservedCommandSet.Add(const ABatch: TBatchStatement);
 begin
-  FInner.Add(ABatch);
+  if ABatch is TSqlObservedBatch then
+    FInner.Add(TSqlObservedBatch(ABatch).FBatch)
+  else
+    FInner.Add(ABatch);
   FAdds := FAdds + 1;
 end;
 
