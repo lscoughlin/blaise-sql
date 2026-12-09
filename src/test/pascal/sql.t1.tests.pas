@@ -37,6 +37,7 @@ type
     procedure TestCloseRollsBack;
     procedure TestPooledTxLifecycle;
     procedure TestPooledTxFailureAndReuse;
+    procedure TestPooledTxQueryCloseThenCommit;
   end;
 
 implementation
@@ -661,6 +662,49 @@ begin
       Conn.Free();
     end;
     AssertEquals('new session opened', 2, Fake.KindCount(fckOpen));
+  finally
+    Pool.Free();
+    Fake.Free();
+  end;
+end;
+
+{ A pooled transaction can close a query row set and still commit:
+  the row-set close settles its checkout without resetting the
+  tx-owned session (merge seam T1 over R2). }
+procedure TT1TransactionTests.TestPooledTxQueryCloseThenCommit;
+var
+  Fake: TSqlFakeConnector;
+  Pool: TSqlPool;
+  Conn: TSqlConnection;
+  Tx: TSqlTransaction;
+  Rows: TSqlRowSet;
+begin
+  Fake := TSqlFakeConnector.Create(nil);
+  Pool := PoolOfSize(Fake, 1);
+  try
+    Conn := Pool.Acquire(SqlNoDeadline());
+    try
+      Tx := Conn.BeginTransaction(SqlDefaultTxOptions(),
+        SqlNoDeadline());
+      try
+        Fake.CursorColumns := FakeTwoColumns();
+        Fake.CursorRows := FakeTwoRows(Fake.CursorColumns);
+        Rows := Tx.Query('select id, total from t', ZeroParamsShim(),
+          SqlNoDeadline());
+        Rows.Close();
+        AssertTrue('session still in tx after rowset close',
+          Fake.LastSession().TxActive);
+        Tx.Commit(SqlNoDeadline());
+        AssertTrue('pooled tx committed after rowset close',
+          Tx.State = stCommitted);
+        AssertEquals('one commit sent', 1,
+          Fake.KindCount(fckCommit));
+      finally
+        Tx.Free();
+      end;
+    finally
+      Conn.Free();
+    end;
   finally
     Pool.Free();
     Fake.Free();

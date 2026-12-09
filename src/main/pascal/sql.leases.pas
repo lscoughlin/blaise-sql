@@ -42,6 +42,13 @@ type
     FCursorAttached: Boolean;
     FCancelRequested: Boolean;
     FSettled: Boolean;
+    { While an explicit transaction owns the session, releasing a row
+      set must settle the checkout (guard revoked, next command mints
+      a fresh generation) without resetting the session: the
+      transaction still owns it. The owning connection sets this when
+      a transaction begins (and on every generation minted under it)
+      and clears it when the transaction detaches. }
+    FSuppressReset: Boolean;
     procedure SettleAsReleased;
     procedure SettleAsRetired(ADisposition: TSqlSessionDisposition);
   public
@@ -60,6 +67,8 @@ type
     property WireActive: Boolean read FWireActive;
     property CursorAttached: Boolean read FCursorAttached;
     property CancelRequested: Boolean read FCancelRequested;
+    property SuppressReset: Boolean read FSuppressReset
+      write FSuppressReset;
     { Raise ESqlStateError unless the checkout is still active. A released
       or retired checkout (stale generation, closed parent) is unusable. }
     procedure CheckLive(const AOperation: string);
@@ -126,6 +135,7 @@ begin
   FCursorAttached := False;
   FCancelRequested := False;
   FSettled := False;
+  FSuppressReset := False;
 end;
 
 destructor TSqlCheckout.Destroy;
@@ -245,6 +255,8 @@ begin
   if FSettled then
     Exit;
   SettleAsReleased();
+  if FSuppressReset then
+    Exit;
   ResetFailed := nil;
   try
     FSession.ResetForReuse(AOp);

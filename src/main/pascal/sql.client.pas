@@ -1576,6 +1576,11 @@ begin
   end;
   FGeneration := FGeneration + 1;
   FCheckout := TSqlCheckout.Create(FSession, FOwner, FGeneration);
+  { A generation minted under an active transaction stays reset-free:
+    row sets closing on it settle without touching the tx-owned
+    session (card T1 over card R2). }
+  if FTx <> nil then
+    FCheckout.SuppressReset := True;
 end;
 
 { Snapshot the cursor projection, then stream it as an R2 row set on
@@ -1734,6 +1739,10 @@ begin
   FSession.BeginTx(AOptions, AOp);
   Tx := TSqlDirectTransaction.Create(Self, FPattern);
   FTx := Tx;
+  { The session is now transaction-owned: row sets closing on the
+    live checkout settle without resetting it. }
+  if FCheckout <> nil then
+    FCheckout.SuppressReset := True;
   Result := Tx;
 end;
 
@@ -2038,7 +2047,13 @@ end;
 procedure TSqlDirectTransaction.DetachFromParent;
 begin
   if (not FParentGone) and (FConn.FTx = Self) then
+  begin
     FConn.FTx := nil;
+    { The session is transaction-owned no longer: later row-set
+      closes may reset it for reuse again. }
+    if FConn.FCheckout <> nil then
+      FConn.FCheckout.SuppressReset := False;
+  end;
   FSavepoints.InvalidateAll();
 end;
 
