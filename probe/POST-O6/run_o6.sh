@@ -6,13 +6,13 @@
 # Database: a preset live server via BLAISE_PGSQL_HOST/PORT/USER/
 # PASSWORD/DB plus BLAISE_PGSQL_LIVE=1, or a throwaway docker
 # postgres:18 container (O6_DOCKER=1, host port O6_PORT, default
-# 55437). The container is removed on exit unless KEEP_WORK=1.
+# 55438). The container is removed on exit unless KEEP_WORK=1.
 #
 # Usage (on lscoughlin@liam-rzbox.local, from the blaise-sql worktree):
 #   PGSQL_SRC=~/sql-jobs/POST-O6/blaise-sql-pgsql \
 #   PB=/home/lscoughlin/conc/tools/pasbuild \
 #   BLAISE=/home/lscoughlin/blaise/compiler/target/blaise \
-#   O6_DOCKER=1 bash probe/POST-O6/run_o6.sh
+#   O6_DOCKER=1 O6_PORT=55438 bash probe/POST-O6/run_o6.sh
 set -eu
 
 PB="${PB:-/home/lscoughlin/conc/tools/pasbuild}"
@@ -69,7 +69,7 @@ if [ -n "${BLAISE_PGSQL_LIVE:-}" ]; then
   [ -n "${BLAISE_PGSQL_DB:-}" ] || fail "BLAISE_PGSQL_DB not set"
 else
   command -v docker >/dev/null 2>&1 || fail "docker not on PATH"
-  O6_PORT="${O6_PORT:-55437}"
+  O6_PORT="${O6_PORT:-55438}"
   TEST_PW="$(openssl rand -hex 16 2>/dev/null || date +%s%N)"
   log "mode      : docker postgres:18 ($CONTAINER_NAME, port $O6_PORT)"
   docker run -d --name "$CONTAINER_NAME" \
