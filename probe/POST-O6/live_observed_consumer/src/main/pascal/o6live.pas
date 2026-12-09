@@ -77,7 +77,7 @@ begin
 end;
 
 { Collect id=val; pairs in row order for one SELECT. }
-function CollectAll(DB: TSqlConnection; const AWhere: string): string;
+function CollectAll(DB: TSqlCommands; const AWhere: string): string;
 var
   Rows: TSqlRowSet;
   Row: TSqlRow;
@@ -111,7 +111,7 @@ begin
   end;
 end;
 
-procedure ExecOne(DB: TSqlConnection; const ASql: string);
+procedure ExecOne(DB: TSqlCommands; const ASql: string);
 var
   Params: TSqlParamArray;
   R: TSqlCommandResult;
@@ -120,7 +120,7 @@ begin
   R := DB.Exec(ASql, Params, SqlNoDeadline());
 end;
 
-procedure InsertRow(DB: TSqlConnection; AId: Int64; const AVal: string);
+procedure InsertRow(DB: TSqlCommands; AId: Int64; const AVal: string);
 var
   Stmt: TSqlStatement;
 begin
@@ -136,7 +136,7 @@ begin
 end;
 
 { Early close after one row: returns rows seen before Close. }
-function EarlyClose(DB: TSqlConnection): Int;
+function EarlyClose(DB: TSqlCommands): Int;
 var
   Rows: TSqlRowSet;
   Enum: TSqlRowEnumerator;
@@ -162,7 +162,7 @@ begin
 end;
 
 { Missing-table error: returns ClassName + ' | ' + Message. }
-function CaptureError(DB: TSqlConnection): string;
+function CaptureError(DB: TSqlCommands): string;
 var
   Rows: TSqlRowSet;
 begin
@@ -184,7 +184,7 @@ begin
 end;
 
 { Two-insert command set: returns result count and set outcome. }
-procedure RunSet(DB: TSqlConnection; ABase: Int64;
+procedure RunSet(DB: TSqlCommands; ABase: Int64;
   out ACount: Int; out AOutcome: TSqlCommandSetOutcome);
 var
   Sets: TSqlCommandSet;
@@ -217,7 +217,7 @@ begin
 end;
 
 { Two-entry prepared batch: returns result count. }
-function RunBatch(DB: TSqlConnection; ABase: Int64): Int;
+function RunBatch(DB: TSqlCommands; ABase: Int64): Int;
 var
   Batch: TBatchStatement;
   Res: TSqlCommandResults;
