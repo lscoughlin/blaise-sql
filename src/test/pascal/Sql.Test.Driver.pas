@@ -87,9 +87,13 @@ type
     FLog: TSqlFakeCallArray;
     FSeq: Int64;
     FNextSessionId: Int;
+    FLastSession: TSqlFakeSession;
     FCursorColumns: TSqlColumnArray;
     FCursorRows: TSqlFakeRows;
   public
+    { Most recently opened session, for suites that need driver-side
+      state (recorded binds, injected failures, row counts). }
+    function LastSession: TSqlFakeSession;
     constructor Create(AClock: TSqlFakeClock);
     destructor Destroy; override;
     function Open(const AOp: TSqlOperation): TSqlDriverSession; override;
@@ -118,6 +122,13 @@ type
     FExecCount: Int64;
     FRowsAffected: Int64;
     FUnknownCount: Boolean;
+  public
+    { Last submitted BindCommand inputs (bind-order entries), recorded
+      by the S1/X1 suites to observe binding behavior end to end.
+      Untouched when preflight rejects before the driver call. }
+    LastBindSql: string;
+    LastBindPattern: TSqlNamedVariablePattern;
+    LastBindings: array of TSqlBinding;
   public
     FailBeforeSend: TSqlFakeError;
     FailAfterExec: TSqlFakeError;
@@ -297,11 +308,22 @@ begin
   FMutex.Lock();
   try
     Result := TSqlFakeSession.Create(Self, FNextSessionId);
+    FLastSession := TSqlFakeSession(Result);
     FNextSessionId := FNextSessionId + 1;
   finally
     FMutex.Unlock();
   end;
   LogCall(TSqlFakeSession(Result).SessionId, fckOpen, '', '');
+end;
+
+function TSqlFakeConnector.LastSession: TSqlFakeSession;
+begin
+  FMutex.Lock();
+  try
+    Result := FLastSession;
+  finally
+    FMutex.Unlock();
+  end;
 end;
 
 procedure TSqlFakeConnector.LogCall(ASessionId: Int;
@@ -437,6 +459,11 @@ begin
     RaiseFake(FailBeforeSend, 'bind');
     Exit;
   end;
+  LastBindSql := ASql;
+  LastBindPattern := APattern;
+  SetLength(LastBindings, Length(ABindings));
+  for I := 0 to High(ABindings) do
+    LastBindings[I] := ABindings[I];
   Result.Sql := ASql;
   Result.Pattern := APattern;
   SetLength(Result.Binds, Length(ABindings));

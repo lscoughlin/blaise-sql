@@ -6,7 +6,7 @@ unit Test.Registry;
 interface
 
 uses
-  Sql.F0.Tests, Sql.K0.Tests, Sql.V1.Tests, Sql.V2.Tests;
+  Sql.F0.Tests, Sql.K0.Tests, Sql.S1X1.Tests, Sql.V1.Tests, Sql.V2.Tests;
 
 implementation
 

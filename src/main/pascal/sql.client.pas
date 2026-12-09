@@ -169,12 +169,29 @@ type
     function Column(AIndex: Int): TSqlColumn; virtual; abstract;
   end;
 
-  { Shared binder. Implemented once here (card S1 fills in the bodies);
-    both statement siblings inherit every overload. }
+  { Shared binder. Implemented once here (card S1 owns the bodies);
+    both statement siblings inherit every overload. The statement keeps
+    the originating owner, the SQL, the marker pattern captured at
+    preparation and the current bindings in bind order. Every Bind
+    converts its typed argument first and replaces the slot atomically:
+    a failed conversion or stream snapshot leaves the prior binding
+    intact. Binding Missing raises; typed NULL binds intentionally. }
   TSqlPreparedStatement = class
   protected
+    FOwner: TSqlOwner;
+    FSql: string;
+    FPattern: TSqlNamedVariablePattern;
+    FBindings: array of TSqlBinding;
     constructor Create;
+    procedure InitBindings(AOwner: TSqlOwner; const ASql: string;
+      APattern: TSqlNamedVariablePattern);
+    procedure SetBinding(const ABinding: TSqlBinding);
+    procedure ClearBindings;
   public
+    { Detached capture of the SQL, captured pattern and current bindings
+      in bind order. Rebasing, AddBatch and command-set Add all build on
+      this; rebinding afterwards leaves the snapshot intact. }
+    function Snapshot: TSqlStatementSnapshot;
     procedure Bind(APosition: Int; const AValue: TSqlValue); overload;
     procedure Bind(APosition: Int; const AValues: array of string); overload;
     procedure Bind(const AName: string; const AValues: array of string);
@@ -249,8 +266,19 @@ type
   TBatchStatement = class(TSqlPreparedStatement)
   private
     constructor Create;
+    FQueue: TSqlStatementSnapshotArray;
   public
+    { Append an owned snapshot of the current bindings, then clear them.
+      Performs no I/O. Card S2 owns batch execution; card C1 owns
+      set-level capture of the queue. }
     procedure AddBatch;
+    { Number of queued entries. }
+    function QueuedCount: Int;
+    { One queued entry by zero-based position. }
+    function QueuedEntry(AIndex: Int): TSqlStatementSnapshot;
+    { Take the whole queue and clear it. Batch Exec consumes entries
+      through this so a submission can never replay. }
+    function DetachQueue: TSqlStatementSnapshotArray;
     function Exec: TSqlCommandResults; overload;
     function Exec(const AOp: TSqlOperation): TSqlCommandResults; overload;
   end;
@@ -346,6 +374,236 @@ function SqlConnect(AConnector: TSqlConnector;
 
 implementation
 
+type
+  { Direct (non-pooled) checkout. Owns one physical session, its lease
+    guard, owner identity and a session-bound execution port. Card X1
+    owns this route; pool, transaction and command-set owners arrive
+    with cards P1, T1, C1/C2 and reuse the same port. }
+  TSqlDirectConnection = class(TSqlConnection)
+  private
+    FConnector: TSqlConnector;
+    FSession: TSqlDriverSession;
+    FPort: TSqlSessionPort;
+    FGuard: TSqlLeaseGuard;
+    FOwner: TSqlOwner;
+    FPattern: TSqlNamedVariablePattern;
+    FActiveCursors: Int;
+    FClosed: Boolean;
+  public
+    constructor Create(AConnector: TSqlConnector;
+      ASession: TSqlDriverSession; APattern: TSqlNamedVariablePattern);
+    destructor Destroy; override;
+    procedure RequireOpen(const AOp: string);
+    procedure RequireIdle(const AOp: string);
+    procedure CursorOpened;
+    procedure CursorReleased;
+    function ExecSnapshot(const ASnap: TSqlStatementSnapshot;
+      const AOp: TSqlOperation): TSqlCommandResult;
+    function OpenSnapshot(const ASnap: TSqlStatementSnapshot;
+      const AOp: TSqlOperation): TSqlDriverCursor;
+    function CreateCommandSet: TSqlCommandSet; overload; override;
+    function CreateCommandSet(const ASavepointName: string): TSqlCommandSet;
+      overload; override;
+    function CreateCommandSet(const ASavepointName: string;
+      const AOp: TSqlOperation): TSqlCommandSet; overload; override;
+    function Prepare(const ASql: string): TSqlStatement; override;
+    function PrepareBatch(const ASql: string): TBatchStatement; override;
+    function Exec(const ASql: string; const AParams: array of TSqlParam;
+      const AOp: TSqlOperation): TSqlCommandResult; override;
+    function Query(const ASql: string; const AParams: array of TSqlParam;
+      const AOp: TSqlOperation): TSqlRowSet; override;
+    function GetNamedVariablePattern: TSqlNamedVariablePattern; override;
+    procedure SetNamedVariablePattern(
+      APattern: TSqlNamedVariablePattern); override;
+    function BeginTransaction(const AOptions: TSqlTxOptions;
+      const AOp: TSqlOperation): TSqlTransaction; override;
+    function Capability(
+      AFactory: TSqlCapabilityFactory): TSqlCapability; override;
+    procedure Close; override;
+  end;
+
+  { Statement bound to one direct checkout generation. Uses the inherited
+    S1 bindings; execution goes through the checkout's guarded port. }
+  TSqlDirectStatement = class(TSqlStatement)
+  private
+    FConn: TSqlDirectConnection;
+  public
+    constructor Create(AConn: TSqlDirectConnection; const ASql: string;
+      APattern: TSqlNamedVariablePattern);
+    function Query: TSqlRowSet; overload; override;
+    function Query(const AOp: TSqlOperation): TSqlRowSet; overload;
+      override;
+    function Exec: TSqlCommandResult; overload; override;
+    function Exec(const AOp: TSqlOperation): TSqlCommandResult; overload;
+      override;
+  end;
+
+  { Batch sibling bound to one direct checkout generation. AddBatch is
+    the shared S1 primitive; Exec stays a stub for card S2. }
+  TSqlDirectBatch = class(TBatchStatement)
+  private
+    FConn: TSqlDirectConnection;
+  public
+    constructor Create(AConn: TSqlDirectConnection; const ASql: string;
+      APattern: TSqlNamedVariablePattern);
+  end;
+
+  { Minimal cursor-backed row for the X1 query path. Carries its own
+    projected columns and owned cells; it stays readable after the row
+    set closes and after the statement is released. Card R1 owns the
+    full row contract and reader bodies. }
+  TSqlDirectRow = class(TSqlRow)
+  private
+    FColumns: TSqlColumnArray;
+    FValues: array of TSqlValue;
+  public
+    constructor Create(const AColumns: TSqlColumnArray;
+      const AValues: array of TSqlValue);
+    function GetColumnCount: Int; override;
+    function GetColumns: TSqlColumnArray; override;
+    function GetNames: TStringArray; override;
+    function GetEnumerator: TSqlValueEnumerator; override;
+    function GetItem(AIndex: Int): TSqlValue; overload; override;
+    function GetItem(const AName: string): TSqlValue; overload; override;
+  end;
+
+  TSqlDirectValueEnumerator = class(TSqlValueEnumerator)
+  private
+    FRow: TSqlRow;
+    FValues: array of TSqlValue;
+    FPos: Int;
+  public
+    constructor Create(ARow: TSqlRow;
+      const AValues: array of TSqlValue);
+    function MoveNext: Boolean; override;
+    function GetCurrent: TSqlValue; override;
+  end;
+
+  { Minimal streaming row set for the X1 query path. Columns are
+    available before the first fetch. A late fetch or finish failure
+    surfaces on the fetching call. Early Close abandons unread output.
+    The set holds the connection (and its lease guard) so rows outlive
+    the initiating statement; closing the connection revokes the guard
+    and every later fetch raises. Card R2 owns the full row-set
+    contract. }
+  TSqlDirectRowSet = class(TSqlRowSet)
+  private
+    FConn: TSqlDirectConnection;
+    FCursor: TSqlDriverCursor;
+    FGuard: TSqlLeaseGuard;
+    FOp: TSqlOperation;
+    FColumns: TSqlColumnArray;
+    FIssued: Boolean;
+    FClosed: Boolean;
+    FFinished: Boolean;
+    FReleased: Boolean;
+    procedure ReleaseParent;
+  public
+    constructor Create(AConn: TSqlDirectConnection;
+      ACursor: TSqlDriverCursor; AGuard: TSqlLeaseGuard;
+      const AOp: TSqlOperation);
+    destructor Destroy; override;
+    function GetColumns: TSqlColumnArray; override;
+    procedure DoClose; override;
+    function GetEnumerator: TSqlRowEnumerator; override;
+    function ColumnCount: Int; override;
+    function Column(AIndex: Int): TSqlColumn; override;
+    function FetchNext(out ARow: TSqlRow): Boolean;
+  end;
+
+  TSqlDirectRowEnumerator = class(TSqlRowEnumerator)
+  private
+    FSet: TSqlDirectRowSet;
+    FRow: TSqlRow;
+  public
+    constructor Create(ASet: TSqlDirectRowSet);
+    function MoveNext: Boolean; override;
+    function GetCurrent: TSqlRow; override;
+  end;
+
+procedure FailBindClient(const AOp, AMsg: string);
+begin
+  raise ESqlBindingError.Create(AMsg, 'blaise-sql', AOp, '', 0,
+    sdUsable);
+end;
+
+procedure CheckBindName(const AName: string; const AOp: string);
+begin
+  if AName = '' then
+  begin
+    FailBindClient(AOp, 'Bind requires a non-empty parameter name');
+    Exit;
+  end;
+end;
+
+procedure CheckBindPosition(APosition: Int; const AOp: string);
+begin
+  if APosition < 0 then
+  begin
+    FailBindClient(AOp,
+      'Bind position out of range: ' + IntToStr(APosition));
+    Exit;
+  end;
+end;
+
+procedure CheckBindDates(const AValues: array of TDate);
+var
+  I: Int;
+  Probe: TSqlValue;
+begin
+  for I := 0 to High(AValues) do
+    Probe := SqlDate(AValues[I]);
+end;
+
+procedure CheckBindTimes(const AValues: array of TTime);
+var
+  I: Int;
+  Probe: TSqlValue;
+begin
+  for I := 0 to High(AValues) do
+    Probe := SqlTime(AValues[I]);
+end;
+
+procedure CheckBindDateTimes(const AValues: array of TDateTime);
+var
+  I: Int;
+  Probe: TSqlValue;
+begin
+  for I := 0 to High(AValues) do
+    Probe := SqlDateTime(AValues[I]);
+end;
+
+{ Snapshot one one-shot parameter array: duplicate names, empty names
+  and Missing values are rejected before any driver call. }
+function ParamsSnapshot(const ASql: string;
+  APattern: TSqlNamedVariablePattern;
+  const AParams: array of TSqlParam): TSqlStatementSnapshot;
+var
+  I: Int;
+begin
+  SqlCheckNoDuplicateParams(AParams);
+  SetLength(Result.Bindings, Length(AParams));
+  Result.Sql := ASql;
+  Result.Pattern := APattern;
+  for I := 0 to High(AParams) do
+  begin
+    if AParams[I].Name = '' then
+    begin
+      FailBindClient('bind',
+        'One-shot call requires a non-empty parameter name');
+      Exit;
+    end;
+    if not AParams[I].Value.Exists then
+    begin
+      FailBindClient('bind', 'Cannot bind Missing as a SQL parameter: ' +
+        AParams[I].Name);
+      Exit;
+    end;
+    Result.Bindings[I] := SqlNamedBinding(AParams[I].Name,
+      AParams[I].Value);
+  end;
+end;
+
 function NotYet(const AWhat: string): ESqlNotImplemented;
 begin
   Result := ESqlNotImplemented.Create(AWhat + ' is not implemented yet',
@@ -354,8 +612,11 @@ end;
 
 function SqlConnect(AConnector: TSqlConnector;
   const AOp: TSqlOperation): TSqlConnection;
+var
+  Session: TSqlDriverSession;
 begin
-  raise NotYet('SqlConnect');
+  Session := AConnector.Open(AOp);
+  Result := TSqlDirectConnection.Create(AConnector, Session, ColonPrefix);
 end;
 
 constructor TSqlCapability.Create(AGuard: TSqlLeaseGuard);
@@ -397,269 +658,407 @@ begin
   inherited Create();
 end;
 
+{ S1 binder: every overload converts first, then replaces one slot
+  atomically. A failed conversion or stream snapshot raises before
+  SetBinding runs, so the prior binding survives. }
+
+procedure TSqlPreparedStatement.InitBindings(AOwner: TSqlOwner;
+  const ASql: string; APattern: TSqlNamedVariablePattern);
+begin
+  FOwner := AOwner;
+  FSql := ASql;
+  FPattern := APattern;
+  SetLength(FBindings, 0);
+end;
+
+procedure TSqlPreparedStatement.SetBinding(const ABinding: TSqlBinding);
+var
+  I: Int;
+begin
+  for I := 0 to High(FBindings) do
+  begin
+    if ABinding.IsPositional and FBindings[I].IsPositional and
+      (FBindings[I].Position = ABinding.Position) then
+    begin
+      FBindings[I].Value := ABinding.Value;
+      Exit;
+    end;
+    if (not ABinding.IsPositional) and (not FBindings[I].IsPositional) and
+      (FBindings[I].Name = ABinding.Name) then
+    begin
+      FBindings[I].Value := ABinding.Value;
+      Exit;
+    end;
+  end;
+  SetLength(FBindings, Length(FBindings) + 1);
+  FBindings[High(FBindings)] := ABinding;
+end;
+
+procedure TSqlPreparedStatement.ClearBindings;
+begin
+  SetLength(FBindings, 0);
+end;
+
+function TSqlPreparedStatement.Snapshot: TSqlStatementSnapshot;
+var
+  I: Int;
+begin
+  Result.Sql := FSql;
+  Result.Pattern := FPattern;
+  SetLength(Result.Bindings, Length(FBindings));
+  for I := 0 to High(FBindings) do
+    Result.Bindings[I] := FBindings[I];
+end;
+
 procedure TSqlPreparedStatement.Bind(APosition: Int;
   const AValue: TSqlValue);
 begin
-  raise NotYet('TSqlPreparedStatement.Bind positional value');
+  CheckBindPosition(APosition, 'Bind');
+  if not AValue.Exists then
+  begin
+    FailBindClient('Bind', 'Cannot bind Missing as a SQL parameter');
+    Exit;
+  end;
+  SetBinding(SqlPositionalBinding(APosition, AValue));
 end;
 
 procedure TSqlPreparedStatement.Bind(APosition: Int;
   const AValues: array of string);
 begin
-  raise NotYet('TSqlPreparedStatement.Bind positional strings');
+  CheckBindPosition(APosition, 'Bind');
+  SetBinding(SqlPositionalBinding(APosition, SqlArray(AValues)));
 end;
 
 procedure TSqlPreparedStatement.Bind(const AName: string;
   const AValues: array of string);
 begin
-  raise NotYet('TSqlPreparedStatement.Bind named strings');
+  CheckBindName(AName, 'Bind');
+  SetBinding(SqlNamedBinding(AName, SqlArray(AValues)));
 end;
 
 procedure TSqlPreparedStatement.Bind(APosition: Int;
   const AValues: array of Boolean);
 begin
-  raise NotYet('TSqlPreparedStatement.Bind positional booleans');
+  CheckBindPosition(APosition, 'Bind');
+  SetBinding(SqlPositionalBinding(APosition, SqlArray(AValues)));
 end;
 
 procedure TSqlPreparedStatement.Bind(const AName: string;
   const AValues: array of Boolean);
 begin
-  raise NotYet('TSqlPreparedStatement.Bind named booleans');
+  CheckBindName(AName, 'Bind');
+  SetBinding(SqlNamedBinding(AName, SqlArray(AValues)));
 end;
 
 procedure TSqlPreparedStatement.Bind(APosition: Int;
   const AValues: array of Int64);
 begin
-  raise NotYet('TSqlPreparedStatement.Bind positional int64s');
+  CheckBindPosition(APosition, 'Bind');
+  SetBinding(SqlPositionalBinding(APosition, SqlArray(AValues)));
 end;
 
 procedure TSqlPreparedStatement.Bind(const AName: string;
   const AValues: array of Int64);
 begin
-  raise NotYet('TSqlPreparedStatement.Bind named int64s');
+  CheckBindName(AName, 'Bind');
+  SetBinding(SqlNamedBinding(AName, SqlArray(AValues)));
 end;
 
 procedure TSqlPreparedStatement.Bind(APosition: Int;
   const AValues: array of UInt64);
 begin
-  raise NotYet('TSqlPreparedStatement.Bind positional uint64s');
+  CheckBindPosition(APosition, 'Bind');
+  SetBinding(SqlPositionalBinding(APosition, SqlArray(AValues)));
 end;
 
 procedure TSqlPreparedStatement.Bind(const AName: string;
   const AValues: array of UInt64);
 begin
-  raise NotYet('TSqlPreparedStatement.Bind named uint64s');
+  CheckBindName(AName, 'Bind');
+  SetBinding(SqlNamedBinding(AName, SqlArray(AValues)));
 end;
 
 procedure TSqlPreparedStatement.Bind(APosition: Int;
   const AValues: array of Float64);
 begin
-  raise NotYet('TSqlPreparedStatement.Bind positional float64s');
+  CheckBindPosition(APosition, 'Bind');
+  SetBinding(SqlPositionalBinding(APosition, SqlArray(AValues)));
 end;
 
 procedure TSqlPreparedStatement.Bind(const AName: string;
   const AValues: array of Float64);
 begin
-  raise NotYet('TSqlPreparedStatement.Bind named float64s');
+  CheckBindName(AName, 'Bind');
+  SetBinding(SqlNamedBinding(AName, SqlArray(AValues)));
 end;
 
 procedure TSqlPreparedStatement.Bind(APosition: Int;
   const AValues: array of TDecimal);
 begin
-  raise NotYet('TSqlPreparedStatement.Bind positional decimals');
+  CheckBindPosition(APosition, 'Bind');
+  SetBinding(SqlPositionalBinding(APosition, SqlArray(AValues)));
 end;
 
 procedure TSqlPreparedStatement.Bind(const AName: string;
   const AValues: array of TDecimal);
 begin
-  raise NotYet('TSqlPreparedStatement.Bind named decimals');
+  CheckBindName(AName, 'Bind');
+  SetBinding(SqlNamedBinding(AName, SqlArray(AValues)));
 end;
 
 procedure TSqlPreparedStatement.Bind(APosition: Int;
   const AValues: array of TUuid);
 begin
-  raise NotYet('TSqlPreparedStatement.Bind positional uuids');
+  CheckBindPosition(APosition, 'Bind');
+  SetBinding(SqlPositionalBinding(APosition, SqlArray(AValues)));
 end;
 
 procedure TSqlPreparedStatement.Bind(const AName: string;
   const AValues: array of TUuid);
 begin
-  raise NotYet('TSqlPreparedStatement.Bind named uuids');
+  CheckBindName(AName, 'Bind');
+  SetBinding(SqlNamedBinding(AName, SqlArray(AValues)));
 end;
 
 procedure TSqlPreparedStatement.Bind(APosition: Int;
   const AValues: array of TDate);
 begin
-  raise NotYet('TSqlPreparedStatement.Bind positional dates');
+  CheckBindPosition(APosition, 'Bind');
+  CheckBindDates(AValues);
+  SetBinding(SqlPositionalBinding(APosition, SqlArray(AValues)));
 end;
 
 procedure TSqlPreparedStatement.Bind(const AName: string;
   const AValues: array of TDate);
 begin
-  raise NotYet('TSqlPreparedStatement.Bind named dates');
+  CheckBindName(AName, 'Bind');
+  CheckBindDates(AValues);
+  SetBinding(SqlNamedBinding(AName, SqlArray(AValues)));
 end;
 
 procedure TSqlPreparedStatement.Bind(APosition: Int;
   const AValues: array of TTime);
 begin
-  raise NotYet('TSqlPreparedStatement.Bind positional times');
+  CheckBindPosition(APosition, 'Bind');
+  CheckBindTimes(AValues);
+  SetBinding(SqlPositionalBinding(APosition, SqlArray(AValues)));
 end;
 
 procedure TSqlPreparedStatement.Bind(const AName: string;
   const AValues: array of TTime);
 begin
-  raise NotYet('TSqlPreparedStatement.Bind named times');
+  CheckBindName(AName, 'Bind');
+  CheckBindTimes(AValues);
+  SetBinding(SqlNamedBinding(AName, SqlArray(AValues)));
 end;
 
 procedure TSqlPreparedStatement.Bind(APosition: Int;
   const AValues: array of TDateTime);
 begin
-  raise NotYet('TSqlPreparedStatement.Bind positional datetimes');
+  CheckBindPosition(APosition, 'Bind');
+  CheckBindDateTimes(AValues);
+  SetBinding(SqlPositionalBinding(APosition, SqlArray(AValues)));
 end;
 
 procedure TSqlPreparedStatement.Bind(const AName: string;
   const AValues: array of TDateTime);
 begin
-  raise NotYet('TSqlPreparedStatement.Bind named datetimes');
+  CheckBindName(AName, 'Bind');
+  CheckBindDateTimes(AValues);
+  SetBinding(SqlNamedBinding(AName, SqlArray(AValues)));
 end;
 
 procedure TSqlPreparedStatement.Bind(APosition: Int;
   const AValues: array of TInstant);
 begin
-  raise NotYet('TSqlPreparedStatement.Bind positional instants');
+  CheckBindPosition(APosition, 'Bind');
+  SetBinding(SqlPositionalBinding(APosition, SqlArray(AValues)));
 end;
 
 procedure TSqlPreparedStatement.Bind(const AName: string;
   const AValues: array of TInstant);
 begin
-  raise NotYet('TSqlPreparedStatement.Bind named instants');
+  CheckBindName(AName, 'Bind');
+  SetBinding(SqlNamedBinding(AName, SqlArray(AValues)));
 end;
 
 procedure TSqlPreparedStatement.Bind(APosition: Int;
   const AValues: array of TDuration);
 begin
-  raise NotYet('TSqlPreparedStatement.Bind positional durations');
+  CheckBindPosition(APosition, 'Bind');
+  SetBinding(SqlPositionalBinding(APosition, SqlArray(AValues)));
 end;
 
 procedure TSqlPreparedStatement.Bind(const AName: string;
   const AValues: array of TDuration);
 begin
-  raise NotYet('TSqlPreparedStatement.Bind named durations');
+  CheckBindName(AName, 'Bind');
+  SetBinding(SqlNamedBinding(AName, SqlArray(AValues)));
 end;
 
 procedure TSqlPreparedStatement.Bind(const AName: string;
   const AValue: TSqlValue);
 begin
-  raise NotYet('TSqlPreparedStatement.Bind named value');
+  CheckBindName(AName, 'Bind');
+  if not AValue.Exists then
+  begin
+    FailBindClient('Bind', 'Cannot bind Missing as a SQL parameter');
+    Exit;
+  end;
+  SetBinding(SqlNamedBinding(AName, AValue));
 end;
 
 procedure TSqlPreparedStatement.Bind(const AName: string; AValue: Boolean);
 begin
-  raise NotYet('TSqlPreparedStatement.Bind boolean');
+  CheckBindName(AName, 'Bind');
+  SetBinding(SqlNamedBinding(AName, SqlBool(AValue)));
 end;
 
 procedure TSqlPreparedStatement.Bind(const AName: string; AValue: Int64);
 begin
-  raise NotYet('TSqlPreparedStatement.Bind int64');
+  CheckBindName(AName, 'Bind');
+  SetBinding(SqlNamedBinding(AName, SqlInt64(AValue)));
 end;
 
 procedure TSqlPreparedStatement.Bind(const AName: string; AValue: UInt64);
 begin
-  raise NotYet('TSqlPreparedStatement.Bind uint64');
+  CheckBindName(AName, 'Bind');
+  SetBinding(SqlNamedBinding(AName, SqlUInt64(AValue)));
 end;
 
 procedure TSqlPreparedStatement.Bind(const AName: string; AValue: Float64);
 begin
-  raise NotYet('TSqlPreparedStatement.Bind float64');
+  CheckBindName(AName, 'Bind');
+  SetBinding(SqlNamedBinding(AName, SqlFloat64(AValue)));
 end;
 
 procedure TSqlPreparedStatement.Bind(const AName: string;
   const AValue: string);
 begin
-  raise NotYet('TSqlPreparedStatement.Bind string');
+  CheckBindName(AName, 'Bind');
+  SetBinding(SqlNamedBinding(AName, SqlText(AValue)));
 end;
 
 procedure TSqlPreparedStatement.Bind(const AName: string;
   const AValue: array of Byte);
 begin
-  raise NotYet('TSqlPreparedStatement.Bind bytes');
+  CheckBindName(AName, 'Bind');
+  SetBinding(SqlNamedBinding(AName, SqlBytes(AValue)));
 end;
 
 procedure TSqlPreparedStatement.Bind(const AName: string;
   const AValue: TDecimal);
 begin
-  raise NotYet('TSqlPreparedStatement.Bind decimal');
+  CheckBindName(AName, 'Bind');
+  SetBinding(SqlNamedBinding(AName, SqlDecimal(AValue)));
 end;
 
 procedure TSqlPreparedStatement.Bind(const AName: string;
   const AValue: TUuid);
 begin
-  raise NotYet('TSqlPreparedStatement.Bind uuid');
+  CheckBindName(AName, 'Bind');
+  SetBinding(SqlNamedBinding(AName, SqlUuid(AValue)));
 end;
 
 procedure TSqlPreparedStatement.Bind(const AName: string;
   const AValue: TDate);
 begin
-  raise NotYet('TSqlPreparedStatement.Bind date');
+  CheckBindName(AName, 'Bind');
+  SetBinding(SqlNamedBinding(AName, SqlDate(AValue)));
 end;
 
 procedure TSqlPreparedStatement.Bind(const AName: string;
   const AValue: TTime);
 begin
-  raise NotYet('TSqlPreparedStatement.Bind time');
+  CheckBindName(AName, 'Bind');
+  SetBinding(SqlNamedBinding(AName, SqlTime(AValue)));
 end;
 
 procedure TSqlPreparedStatement.Bind(const AName: string;
   const AValue: TDateTime);
 begin
-  raise NotYet('TSqlPreparedStatement.Bind datetime');
+  CheckBindName(AName, 'Bind');
+  SetBinding(SqlNamedBinding(AName, SqlDateTime(AValue)));
 end;
 
 procedure TSqlPreparedStatement.Bind(const AName: string;
   const AValue: TInstant);
 begin
-  raise NotYet('TSqlPreparedStatement.Bind instant');
+  CheckBindName(AName, 'Bind');
+  SetBinding(SqlNamedBinding(AName, SqlInstant(AValue)));
 end;
 
 procedure TSqlPreparedStatement.Bind(const AName: string;
   const AValue: TDuration);
 begin
-  raise NotYet('TSqlPreparedStatement.Bind duration');
+  CheckBindName(AName, 'Bind');
+  SetBinding(SqlNamedBinding(AName, SqlDuration(AValue)));
 end;
 
 procedure TSqlPreparedStatement.Bind(const AName: string;
   const AValue: TInstant; const AOriginalOffset: TTimeZoneOffset);
 begin
-  raise NotYet('TSqlPreparedStatement.Bind instant with offset');
+  CheckBindName(AName, 'Bind');
+  SetBinding(SqlNamedBinding(AName, SqlInstant(AValue, AOriginalOffset)));
 end;
 
 procedure TSqlPreparedStatement.Bind(const AName: string;
   const AValue: IInputStream);
 begin
-  raise NotYet('TSqlPreparedStatement.Bind stream');
+  CheckBindName(AName, 'Bind');
+  SetBinding(SqlNamedBinding(AName, SqlBinaryStream(AValue)));
 end;
 
 procedure TSqlPreparedStatement.BindTextStream(const AName: string;
   const AValue: IInputStream);
 begin
-  raise NotYet('TSqlPreparedStatement.BindTextStream');
+  CheckBindName(AName, 'BindTextStream');
+  SetBinding(SqlNamedBinding(AName, SqlTextStream(AValue)));
 end;
 
 procedure TSqlPreparedStatement.Bind(const AName: string;
   const AValue: TJSONObject);
 begin
-  raise NotYet('TSqlPreparedStatement.Bind json');
+  CheckBindName(AName, 'Bind');
+  SetBinding(SqlNamedBinding(AName, SqlJson(AValue)));
 end;
 
 procedure TSqlPreparedStatement.Bind(const AName: string;
   const AValue: TXMLDocument);
 begin
-  raise NotYet('TSqlPreparedStatement.Bind xml');
+  CheckBindName(AName, 'Bind');
+  SetBinding(SqlNamedBinding(AName, SqlXml(AValue)));
 end;
 
 procedure TBatchStatement.AddBatch;
 begin
-  raise NotYet('TBatchStatement.AddBatch');
+  SetLength(FQueue, Length(FQueue) + 1);
+  FQueue[High(FQueue)] := Snapshot();
+  ClearBindings();
+end;
+
+function TBatchStatement.QueuedCount: Int;
+begin
+  Result := Length(FQueue);
+end;
+
+function TBatchStatement.QueuedEntry(AIndex: Int): TSqlStatementSnapshot;
+begin
+  if (AIndex < 0) or (AIndex >= Length(FQueue)) then
+    raise ESqlStateError.Create(
+      'Batch queue index out of range: ' + IntToStr(AIndex),
+      'blaise-sql', 'queue', '', 0, sdUsable);
+  Result := FQueue[AIndex];
+end;
+
+function TBatchStatement.DetachQueue: TSqlStatementSnapshotArray;
+var
+  I: Int;
+begin
+  SetLength(Result, Length(FQueue));
+  for I := 0 to High(FQueue) do
+    Result[I] := FQueue[I];
+  SetLength(FQueue, 0);
 end;
 
 function TBatchStatement.Exec: TSqlCommandResults;
@@ -1006,6 +1405,483 @@ function TSqlRow.ReadXMLDocument(const AName: string;
   out AValue: TXMLDocument): Boolean;
 begin
   raise NotYet('TSqlRow.ReadXMLDocument named');
+end;
+
+{ ---- X1: direct connection and statement wiring ---- }
+
+constructor TSqlDirectConnection.Create(AConnector: TSqlConnector;
+  ASession: TSqlDriverSession; APattern: TSqlNamedVariablePattern);
+begin
+  inherited Create();
+  FConnector := AConnector;
+  FSession := ASession;
+  FOwner := TSqlOwner.Create(NextOwnerId());
+  FGuard := TSqlLeaseGuard.Create(1, FOwner.Id);
+  FPort := TSqlSessionPort.Create(ASession);
+  FPattern := APattern;
+  FActiveCursors := 0;
+  FClosed := False;
+end;
+
+destructor TSqlDirectConnection.Destroy;
+begin
+  try
+    Close();
+  except
+    on E: Exception do
+    begin
+    end;
+  end;
+  FPort.Free();
+  FGuard.Free();
+  FOwner.Free();
+  inherited Destroy();
+end;
+
+procedure TSqlDirectConnection.RequireOpen(const AOp: string);
+begin
+  if FClosed then
+    raise ESqlStateError.Create('Connection is closed', 'blaise-sql',
+      AOp, '', 0, sdUsable);
+end;
+
+procedure TSqlDirectConnection.RequireIdle(const AOp: string);
+begin
+  if FActiveCursors > 0 then
+    raise ESqlStateError.Create(
+      'Connection has an open row set; close it before issuing another command',
+      'blaise-sql', AOp, '', 0, sdUsable);
+end;
+
+procedure TSqlDirectConnection.CursorOpened;
+begin
+  FActiveCursors := FActiveCursors + 1;
+end;
+
+procedure TSqlDirectConnection.CursorReleased;
+begin
+  if FActiveCursors > 0 then
+    FActiveCursors := FActiveCursors - 1;
+end;
+
+function TSqlDirectConnection.ExecSnapshot(
+  const ASnap: TSqlStatementSnapshot;
+  const AOp: TSqlOperation): TSqlCommandResult;
+begin
+  RequireOpen('exec');
+  RequireIdle('exec');
+  Result := FPort.ExecCommand(FOwner, FGuard, ASnap, AOp);
+end;
+
+function TSqlDirectConnection.OpenSnapshot(
+  const ASnap: TSqlStatementSnapshot;
+  const AOp: TSqlOperation): TSqlDriverCursor;
+begin
+  RequireOpen('query');
+  RequireIdle('query');
+  Result := FPort.OpenCursor(FOwner, FGuard, ASnap, AOp);
+end;
+
+function TSqlDirectConnection.CreateCommandSet: TSqlCommandSet;
+begin
+  raise NotYet('TSqlDirectConnection.CreateCommandSet (card C1)');
+end;
+
+function TSqlDirectConnection.CreateCommandSet(
+  const ASavepointName: string): TSqlCommandSet;
+begin
+  raise NotYet('TSqlDirectConnection.CreateCommandSet (card C1)');
+end;
+
+function TSqlDirectConnection.CreateCommandSet(
+  const ASavepointName: string;
+  const AOp: TSqlOperation): TSqlCommandSet;
+begin
+  raise NotYet('TSqlDirectConnection.CreateCommandSet (card C1)');
+end;
+
+function TSqlDirectConnection.Prepare(const ASql: string): TSqlStatement;
+begin
+  RequireOpen('prepare');
+  Result := TSqlDirectStatement.Create(Self, ASql, FPattern);
+end;
+
+function TSqlDirectConnection.PrepareBatch(
+  const ASql: string): TBatchStatement;
+begin
+  RequireOpen('prepare');
+  Result := TSqlDirectBatch.Create(Self, ASql, FPattern);
+end;
+
+function TSqlDirectConnection.Exec(const ASql: string;
+  const AParams: array of TSqlParam;
+  const AOp: TSqlOperation): TSqlCommandResult;
+begin
+  Result := ExecSnapshot(ParamsSnapshot(ASql, FPattern, AParams), AOp);
+end;
+
+function TSqlDirectConnection.Query(const ASql: string;
+  const AParams: array of TSqlParam;
+  const AOp: TSqlOperation): TSqlRowSet;
+var
+  Cursor: TSqlDriverCursor;
+begin
+  Cursor := OpenSnapshot(ParamsSnapshot(ASql, FPattern, AParams), AOp);
+  Result := TSqlDirectRowSet.Create(Self, Cursor, FGuard, AOp);
+  CursorOpened();
+end;
+
+function TSqlDirectConnection.GetNamedVariablePattern:
+  TSqlNamedVariablePattern;
+begin
+  Result := FPattern;
+end;
+
+procedure TSqlDirectConnection.SetNamedVariablePattern(
+  APattern: TSqlNamedVariablePattern);
+begin
+  FPattern := APattern;
+end;
+
+function TSqlDirectConnection.BeginTransaction(
+  const AOptions: TSqlTxOptions;
+  const AOp: TSqlOperation): TSqlTransaction;
+begin
+  raise NotYet('TSqlDirectConnection.BeginTransaction (card T1)');
+end;
+
+function TSqlDirectConnection.Capability(
+  AFactory: TSqlCapabilityFactory): TSqlCapability;
+begin
+  raise NotYet('TSqlDirectConnection.Capability');
+end;
+
+procedure TSqlDirectConnection.Close;
+begin
+  if FClosed then
+    Exit;
+  FClosed := True;
+  FGuard.Revoke();
+  FSession.Discard();
+end;
+
+{ TSqlDirectStatement }
+
+constructor TSqlDirectStatement.Create(AConn: TSqlDirectConnection;
+  const ASql: string; APattern: TSqlNamedVariablePattern);
+begin
+  inherited Create();
+  FConn := AConn;
+  InitBindings(AConn.FOwner, ASql, APattern);
+end;
+
+function TSqlDirectStatement.Query: TSqlRowSet;
+var
+  Cursor: TSqlDriverCursor;
+  Op: TSqlOperation;
+begin
+  Op := SqlNoDeadline();
+  Cursor := FConn.OpenSnapshot(Snapshot(), Op);
+  Result := TSqlDirectRowSet.Create(FConn, Cursor, FConn.FGuard, Op);
+  FConn.CursorOpened();
+end;
+
+function TSqlDirectStatement.Query(const AOp: TSqlOperation): TSqlRowSet;
+var
+  Cursor: TSqlDriverCursor;
+begin
+  Cursor := FConn.OpenSnapshot(Snapshot(), AOp);
+  Result := TSqlDirectRowSet.Create(FConn, Cursor, FConn.FGuard, AOp);
+  FConn.CursorOpened();
+end;
+
+function TSqlDirectStatement.Exec: TSqlCommandResult;
+begin
+  Result := FConn.ExecSnapshot(Snapshot(), SqlNoDeadline());
+end;
+
+function TSqlDirectStatement.Exec(
+  const AOp: TSqlOperation): TSqlCommandResult;
+begin
+  Result := FConn.ExecSnapshot(Snapshot(), AOp);
+end;
+
+{ TSqlDirectBatch }
+
+constructor TSqlDirectBatch.Create(AConn: TSqlDirectConnection;
+  const ASql: string; APattern: TSqlNamedVariablePattern);
+begin
+  inherited Create();
+  FConn := AConn;
+  InitBindings(AConn.FOwner, ASql, APattern);
+end;
+
+{ TSqlDirectRow }
+
+constructor TSqlDirectRow.Create(const AColumns: TSqlColumnArray;
+  const AValues: array of TSqlValue);
+var
+  I: Int;
+begin
+  inherited Create();
+  SetLength(FColumns, Length(AColumns));
+  for I := 0 to High(AColumns) do
+    FColumns[I] := AColumns[I];
+  SetLength(FValues, Length(AValues));
+  for I := 0 to High(AValues) do
+    FValues[I] := AValues[I];
+end;
+
+function TSqlDirectRow.GetColumnCount: Int;
+begin
+  Result := Length(FColumns);
+end;
+
+function TSqlDirectRow.GetColumns: TSqlColumnArray;
+var
+  I: Int;
+begin
+  SetLength(Result, Length(FColumns));
+  for I := 0 to High(FColumns) do
+    Result[I] := FColumns[I];
+end;
+
+function TSqlDirectRow.GetNames: TStringArray;
+var
+  I: Int;
+begin
+  SetLength(Result, Length(FColumns));
+  for I := 0 to High(FColumns) do
+    Result[I] := FColumns[I].Name;
+end;
+
+function TSqlDirectRow.GetEnumerator: TSqlValueEnumerator;
+begin
+  Result := TSqlDirectValueEnumerator.Create(Self, FValues);
+end;
+
+function TSqlDirectRow.GetItem(AIndex: Int): TSqlValue;
+begin
+  if (AIndex < 0) or (AIndex >= Length(FValues)) then
+  begin
+    Result := SqlMissing();
+    Exit;
+  end;
+  Result := FValues[AIndex];
+end;
+
+function TSqlDirectRow.GetItem(const AName: string): TSqlValue;
+var
+  I: Int;
+begin
+  for I := 0 to High(FValues) do
+    if FValues[I].Name = AName then
+    begin
+      Result := FValues[I];
+      Exit;
+    end;
+  Result := SqlMissing();
+end;
+
+{ TSqlDirectValueEnumerator }
+
+constructor TSqlDirectValueEnumerator.Create(ARow: TSqlRow;
+  const AValues: array of TSqlValue);
+var
+  I: Int;
+begin
+  inherited Create();
+  FRow := ARow;
+  SetLength(FValues, Length(AValues));
+  for I := 0 to High(AValues) do
+    FValues[I] := AValues[I];
+  FPos := -1;
+end;
+
+function TSqlDirectValueEnumerator.MoveNext: Boolean;
+begin
+  FPos := FPos + 1;
+  Result := FPos <= High(FValues);
+end;
+
+function TSqlDirectValueEnumerator.GetCurrent: TSqlValue;
+begin
+  if (FPos < 0) or (FPos > High(FValues)) then
+    raise ESqlStateError.Create(
+      'Value enumerator is not positioned on a cell', 'blaise-sql',
+      'current', '', 0, sdUsable);
+  Result := FValues[FPos];
+end;
+
+{ TSqlDirectRowSet }
+
+constructor TSqlDirectRowSet.Create(AConn: TSqlDirectConnection;
+  ACursor: TSqlDriverCursor; AGuard: TSqlLeaseGuard;
+  const AOp: TSqlOperation);
+var
+  I: Int;
+begin
+  inherited Create();
+  FConn := AConn;
+  FCursor := ACursor;
+  FGuard := AGuard;
+  FOp := AOp;
+  SetLength(FColumns, ACursor.ColumnCount());
+  for I := 0 to High(FColumns) do
+    FColumns[I] := ACursor.Column(I);
+  FIssued := False;
+  FClosed := False;
+  FFinished := False;
+  FReleased := False;
+end;
+
+destructor TSqlDirectRowSet.Destroy;
+begin
+  try
+    DoClose();
+  except
+    on E: Exception do
+    begin
+    end;
+  end;
+  inherited Destroy();
+end;
+
+procedure TSqlDirectRowSet.ReleaseParent;
+begin
+  if not FReleased then
+  begin
+    FReleased := True;
+    FConn.CursorReleased();
+  end;
+end;
+
+function TSqlDirectRowSet.GetColumns: TSqlColumnArray;
+var
+  I: Int;
+begin
+  SetLength(Result, Length(FColumns));
+  for I := 0 to High(FColumns) do
+    Result[I] := FColumns[I];
+end;
+
+procedure TSqlDirectRowSet.DoClose;
+var
+  Live: Boolean;
+begin
+  if FClosed then
+    Exit;
+  FClosed := True;
+  try
+    { A revoked guard means the parent already discarded the session:
+      there is nothing left to finish, so just detach. }
+    Live := True;
+    try
+      FGuard.Check();
+    except
+      on E: ESqlStateError do
+        Live := False;
+    end;
+    if Live and (not FFinished) then
+    begin
+      FFinished := True;
+      FCursor.Finish(FOp);
+    end
+    else
+      FFinished := True;
+  finally
+    ReleaseParent();
+  end;
+end;
+
+function TSqlDirectRowSet.GetEnumerator: TSqlRowEnumerator;
+begin
+  if FClosed then
+    raise ESqlStateError.Create('Row set is closed', 'blaise-sql',
+      'enumerate', '', 0, sdUsable);
+  if FIssued then
+    raise ESqlStateError.Create('Row set is single-use', 'blaise-sql',
+      'enumerate', '', 0, sdUsable);
+  FIssued := True;
+  Result := TSqlDirectRowEnumerator.Create(Self);
+end;
+
+function TSqlDirectRowSet.ColumnCount: Int;
+begin
+  Result := Length(FColumns);
+end;
+
+function TSqlDirectRowSet.Column(AIndex: Int): TSqlColumn;
+begin
+  if (AIndex < 0) or (AIndex >= Length(FColumns)) then
+    raise ESqlStateError.Create(
+      'Column index out of range: ' + IntToStr(AIndex), 'blaise-sql',
+      'column', '', 0, sdUsable);
+  Result := FColumns[AIndex];
+end;
+
+function TSqlDirectRowSet.FetchNext(out ARow: TSqlRow): Boolean;
+var
+  I: Int;
+  Vals: array of TSqlValue;
+begin
+  ARow := nil;
+  if FClosed then
+    raise ESqlStateError.Create('Row set is closed', 'blaise-sql',
+      'fetch', '', 0, sdUsable);
+  FGuard.Check();
+  if FFinished then
+  begin
+    Result := False;
+    Exit;
+  end;
+  if not FCursor.Fetch(FOp) then
+  begin
+    FFinished := True;
+    try
+      FCursor.Finish(FOp);
+    finally
+      ReleaseParent();
+    end;
+    Result := False;
+    Exit;
+  end;
+  SetLength(Vals, Length(FColumns));
+  for I := 0 to High(Vals) do
+    Vals[I] := FCursor.Value(I);
+  ARow := TSqlDirectRow.Create(FColumns, Vals);
+  Result := True;
+end;
+
+{ TSqlDirectRowEnumerator }
+
+constructor TSqlDirectRowEnumerator.Create(ASet: TSqlDirectRowSet);
+begin
+  inherited Create();
+  FSet := ASet;
+  FRow := nil;
+end;
+
+function TSqlDirectRowEnumerator.MoveNext: Boolean;
+var
+  Next: TSqlRow;
+begin
+  if FSet.FetchNext(Next) then
+  begin
+    FRow := Next;
+    Result := True;
+    Exit;
+  end;
+  Result := False;
+end;
+
+function TSqlDirectRowEnumerator.GetCurrent: TSqlRow;
+begin
+  if FRow = nil then
+    raise ESqlStateError.Create(
+      'Row enumerator is not positioned on a row', 'blaise-sql',
+      'current', '', 0, sdUsable);
+  Result := FRow;
 end;
 
 end.

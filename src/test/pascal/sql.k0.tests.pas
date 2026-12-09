@@ -252,7 +252,7 @@ type
     procedure TestBindCommandCapturesPattern;
     procedure TestBatchHookDefaultsToScalarFallback;
     procedure TestFactoriesReturnClassTypes;
-    procedure TestBindSeamRaisesUntilS1;
+    procedure TestBindSeamImplementedByS1;
     procedure TestNestedForIn;
     procedure TestCloseThroughClassAndInterface;
     procedure TestPoolDefaultPattern;
@@ -1062,22 +1062,22 @@ begin
   AssertTrue('named set with op works', Cmds is TSqlCommandSet);
 end;
 
-procedure TK0ContractTests.TestBindSeamRaisesUntilS1;
+procedure TK0ContractTests.TestBindSeamImplementedByS1;
 var
   Conn: TK0Connection;
   Stmt: TSqlStatement;
-  Raised: Boolean;
+  Snap: TSqlStatementSnapshot;
+  I: Int64;
 begin
   Conn := TK0Connection.Create(ColonPrefix);
   Stmt := Conn.Prepare('select :x');
-  Raised := False;
-  try
-    Stmt.Bind('x', 1);
-  except
-    on E: ESqlNotImplemented do
-      Raised := True;
-  end;
-  AssertTrue('named bind waits for S1', Raised);
+  Stmt.Bind('x', Int64(1));
+  Snap := Stmt.Snapshot();
+  AssertEquals('S1 captures one binding', 1, Length(Snap.Bindings));
+  AssertEquals('binding name kept', 'x', Snap.Bindings[0].Name);
+  AssertTrue('binding is named', not Snap.Bindings[0].IsPositional);
+  AssertTrue('bound value reads back', Snap.Bindings[0].Value.ReadInt64(I));
+  AssertEquals('bound value is 1', Int64(1), I);
 end;
 
 procedure TK0ContractTests.TestNestedForIn;

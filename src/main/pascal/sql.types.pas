@@ -165,6 +165,8 @@ type
     Value: TSqlValue;
   end;
 
+  TSqlParamArray = array of TSqlParam;
+
   { TSqlOperation — optional absolute monotonic deadline. A query retains
     the operation through the final fetch; a batch spans all its entries. }
   TSqlOperation = record
