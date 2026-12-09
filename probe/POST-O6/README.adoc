@@ -79,3 +79,35 @@ O6_DOCKER=1 bash probe/POST-O6/run_o6.sh
 PB="$PB" BLAISE="$BLAISE" PG_BINDIR="$(pg_config --bindir)" \
 PB_TEST_ARGS="--no-incremental" bash tests/integration/run_tests.sh
 ----
+
+== Revision evidence (builder `liam-rzbox`, PasBuild `1.11.1`,
+Blaise `v0.17.0-SNAPSHOT`, PostgreSQL `18`)
+
+* Core suites: `pasbuild test --no-incremental` debug `OK (312
+  tests)`, release `OK (312 tests)` (was `218` before suite
+  registration; zero failures).
+* Installed consumers: `run_o5.sh` gates green both profiles,
+  adapter consumer `failed=0` both profiles; `run_o3.sh`
+  observed-pool consumer `failed=0` both profiles.
+* Ordinary path vs POST-O0 goldens: record layouts, routine
+  disassembly (identical modulo the objdump path header), plain and
+  mixed consumer outputs and the plain-only zero-observability
+  symbol list all identical; accepted advances are the gate count
+  `218 -> 312` and the toolchain provenance tuple.
+* `run_o6.sh` live equivalence (docker `postgres:18`): direct and
+  pooled rows identical, early close `rows=1 consumed=false`,
+  identical `ESqlError` on the missing table, set `count=2
+  committed=true` with one `sooCommandSet` finish, batch `count=2`;
+  `failed=0` in debug and release.
+* Driver suites against the integrated core: `OK (399 tests, 56
+  ignored)` in debug and release (ignored are the live-gated
+  suites).
+* Driver `run_tests.sh` dedicated-DSN lane (docker `postgres:18`
+  with SCRAM+TLS): `unit=PASS reference=PASS basic=PASS
+  consumer=PASS batch=PASS z2=PASS z2consumer=PASS z3=PASS
+  z3consumer=PASS bench=PASS` (`batch_ms=40 scalar_ms=684`).
+* Known boundary (proposal, not a fix): pool- and checkout-prepared
+  observed statements keep their fresh POST-O3 owner ids, so they
+  cannot join observed command sets yet; direct observed statements
+  and batches carry the inner owner's id and join. No suite pins
+  either shape.
