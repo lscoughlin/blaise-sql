@@ -1,0 +1,48 @@
+= POST-O3 probe: observed pool and Z1-style consumer proof
+:toc:
+
+Card POST-O3 owns the observed pool implementation in
+`src/main/pascal/sql.observability.pas` (over the merged POST-O1
+contract, revision 1) and its same-named test suite
+`src/test/pascal/sql.o3.tests.pas`. This directory holds the runnable
+external proof: a clean application built only against the installed
+package that drives the observed pool end to end through the cached
+interface, standing in for the POST-O2 cursor integration until that
+card merges.
+
+== Contents
+
+* `observed_pool_consumer/` — clean application over installed
+  `blaise-sql` only. Subclasses the installed `TSqlObserver`
+  externally, then runs explicit acquisition, checkout exec, a commit
+  transaction, explicit and pool-convenience queries with full cursor
+  consumption, prepared and batch replay, a command-set forward, and
+  close/drain over a minimal in-probe fake (`o3fake.pas`: one affected
+  row per exec, two int64 rows per cursor). Prints deterministic
+  `P3 observed` lines ending in `P3 observed done failed=0`.
+* `run_o3.sh` — gates (`pasbuild test --no-incremental`, both
+  profiles), install, and the consumer in both profiles. The gate
+  counts expect the coordinator's suite registration
+  (`Sql.O3.Tests` in `Test.Registry`, owned by POST-O6); the
+  consumer half needs no registration.
+
+== Running it (remote builder)
+
+[source,sh]
+----
+ssh lscoughlin@liam-rzbox.local
+cd ~/sql-jobs/POST-O3/blaise-sql
+PB=/home/lscoughlin/conc/tools/pasbuild \
+BLAISE=/home/lscoughlin/blaise/compiler/target/blaise \
+bash probe/POST-O3/run_o3.sh
+----
+
+== Interim cursor shape
+
+The pooled query path wraps the ordinary row set in
+`TSqlObservedPooledRowSet` (exactly-once terminal cursor event,
+rows-delivered counting, checkout held until settlement). That is the
+interim POST-O2 handoff shape living in `Sql.Observability`; POST-O2
+owns the final shared handoff and POST-O6 converges them. The
+consumer above proves the interim shape end to end through the
+installed units.
