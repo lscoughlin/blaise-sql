@@ -2868,23 +2868,16 @@ end;
 procedure TSqlObservedCommandSet.Add(
   const AStatement: TSqlStatement);
 begin
-  { POST-O6: unwrap observed members to their retained ordinary
-    handles. The inner set validates ownership against the ordinary
-    owner, which the observed wrapper shares through its inner
-    handle; ordinary members pass through untouched. }
-  if AStatement is TSqlObservedStatement then
-    FInner.Add(TSqlObservedStatement(AStatement).FStmt)
-  else
-    FInner.Add(AStatement);
+  { POST-O6: observed members snapshot their own store (binds plus
+    the inner handle's owner), so the inner set accepts them exactly
+    like ordinary members from the same owner. }
+  FInner.Add(AStatement);
   FAdds := FAdds + 1;
 end;
 
 procedure TSqlObservedCommandSet.Add(const ABatch: TBatchStatement);
 begin
-  if ABatch is TSqlObservedBatch then
-    FInner.Add(TSqlObservedBatch(ABatch).FBatch)
-  else
-    FInner.Add(ABatch);
+  FInner.Add(ABatch);
   FAdds := FAdds + 1;
 end;
 
@@ -3574,10 +3567,12 @@ begin
   { The wrapper keeps its own binding store through the inherited
     binder: capture the checkout pattern at preparation so the batch
     preflight lexes markers exactly like the ordinary handle. The
-    store carries no owner: replay moves every entry into the ordinary
-    handle at execution. }
-  InitBindings(nil, ASql, APattern);
+    store carries the inner handle's owner so an observed member can
+    join a set built on the same ordinary owner; replay still moves
+    every entry into the ordinary handle at execution. The wrapper
+    never frees that owner. }
   FStmt := AStmt;
+  InitBindings(FStmt.Snapshot().Owner, ASql, APattern);
   FObserver := AObserver;
   FTarget := ATarget;
   FSql := ASql;
@@ -3711,8 +3706,11 @@ begin
       'Observed batch requires a non-nil observer');
     Exit;
   end;
-  InitBindings(nil, ASql, APattern);
+  { POST-O6: the queue carries the inner handle's owner so an
+    observed batch can join a set built on the same ordinary owner.
+    The wrapper never frees that owner. }
   FBatch := ABatch;
+  InitBindings(FBatch.Snapshot().Owner, ASql, APattern);
   FObserver := AObserver;
   FTarget := ATarget;
   FSql := ASql;
