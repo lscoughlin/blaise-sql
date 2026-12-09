@@ -1,0 +1,81 @@
+= POST-O6 probe: final integration and gates
+:toc:
+
+Card POST-O6 (coordinator) integrates the merged POST-O2..POST-O5
+work on `sql/integration`: direct and cursor wiring first, pool
+wiring on top, the O4 factory into every observed handle, the O1..O5
+suites registered, and the installed-consumer, ordinary-path and
+PostgreSQL gates on the final revision pair. Debug and release run on
+the pinned Linux toolchain (Blaise `v0.17.0-SNAPSHOT`, PasBuild
+`1.11.1`, PostgreSQL `18`).
+
+== Owned change
+
+* `src/main/pascal/sql.observability.pas`: converge the cursor on the
+  POST-O2 shared handoff. The POST-O3 interim
+  `TSqlObservedCursorRowSet` / `TSqlObservedCursorEnumerator` and
+  `SqlWrapObservedCursor` are gone; `TSqlObservedPooledRowSet` now
+  derives from `TSqlObservedRowSet` and only adds checkout ownership
+  through a `ReleaseOwnership` hook fired after the terminal cursor
+  callback. All five pooled query sites keep their shape; direct paths
+  keep `SqlWrapObservedRowSet` (the pooled subclass passes through
+  it, so a path can never emit twice).
+* The POST-O3 merge kept the O2 `SqlObservedOperationName`
+  allowlist and body and discarded O3's comment-skipping
+  `ScanObservedFirstWord` variant; the dead helper
+  (`IsObsWordStart` / `IsObsWordChar` / `ScanObservedFirstWord`) is
+  removed and `TO3PoolObservationTests.TestOperationNames` is
+  retargeted at the kept contract (leading comments and `WITH` stay
+  empty, matching `TO2ObservedDirectTests.TestOperationName`).
+* All fifteen observed `CreateCommandSet` overrides (direct, pool,
+  checkout, transaction, pooled transaction) now route the retained
+  ordinary owner handle through the O4 factory `NewObservedCommandSet`
+  with the observer, target and pool name (`''` for direct and
+  transaction handles). Observed handles report `sooCommandSet`
+  completions.
+* `src/test/pascal/test.registry.pas`: register `Sql.O1.Tests`
+  through `Sql.O5.Tests` (self-registering suites; the coordinator
+  step each O-card header defers).
+* This directory: `live_observed_consumer/` (ordinary-vs-observed
+  equivalence on live PostgreSQL) and `run_o6.sh` (driver install +
+  live consumer, both profiles, preset or docker PostgreSQL).
+
+== Gates
+
+* Core suites: `pasbuild test --no-incremental`, debug and release.
+* Installed consumers: `probe/POST-O0/run_probe.sh --check`
+  (plain-only and mixed, via `probe/POST-O5/run_o5.sh`), the
+  `probe/POST-O3` observed-pool consumer, and the `probe/POST-O5`
+  Slog/OpenTelemetry adapter consumer.
+* Ordinary path: POST-O0 goldens comparison; the only accepted
+  advance is the gate count `218 -> 312` (suite registration, zero
+  failures) plus the toolchain provenance advance. Record layouts,
+  routine disassembly (modulo the objdump path header), plain and
+  mixed consumer outputs and the plain-only zero-observability symbol
+  list are identical.
+* PostgreSQL: driver suites (`blaise-sql-pgsql`) against the
+  integrated core plus `tests/integration/run_tests.sh`, and
+  `run_o6.sh` (direct and pooled queries, early stream close,
+  database error, command set and prepared batch, equivalent results
+  and errors in the ordinary and observed cases).
+
+== Evidence
+
+[source,sh]
+----
+# Core gates + installed consumers + ordinary-path comparison
+ssh lscoughlin@liam-rzbox.local
+cd ~/sql-jobs/POST-O6/blaise-sql
+PB=/home/lscoughlin/conc/tools/pasbuild \
+BLAISE=/home/lscoughlin/blaise/compiler/target/blaise \
+bash probe/POST-O5/run_o5.sh
+bash probe/POST-O3/run_o3.sh
+
+# Driver suites + full live lanes against the integrated core
+PGSQL_SRC=~/sql-jobs/POST-O6/blaise-sql-pgsql \
+PB=/home/lscoughlin/conc/tools/pasbuild \
+BLAISE=/home/lscoughlin/blaise/compiler/target/blaise \
+O6_DOCKER=1 bash probe/POST-O6/run_o6.sh
+PB="$PB" BLAISE="$BLAISE" PG_BINDIR="$(pg_config --bindir)" \
+PB_TEST_ARGS="--no-incremental" bash tests/integration/run_tests.sh
+----
