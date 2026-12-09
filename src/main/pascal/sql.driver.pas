@@ -67,6 +67,15 @@ type
       const AOp: TSqlOperation); virtual; abstract;
     procedure Commit(const AOp: TSqlOperation); virtual; abstract;
     procedure Rollback(const AOp: TSqlOperation); virtual; abstract;
+    { True when the most recent Commit transmitted COMMIT and lost the
+      acknowledgement to fibre cancellation: the commit may have taken
+      effect even though EFiberCancelled propagated. Sticky: a session
+      in this state is retired and never reused. Drivers that report
+      an unknown commit only through ESqlUnknownOutcomeError leave the
+      default False. The core consults this in its EFiberCancelled
+      commit paths so a cancelled commit is never reported as
+      not-committed when it may have committed. }
+    function CommitLostToCancel: Boolean; virtual;
     procedure ResetForReuse(const AOp: TSqlOperation); virtual; abstract;
     { Retire the session immediately. Idempotent: repeated calls are
       safe (the pool may retire an already-discarded session while
@@ -123,6 +132,11 @@ function TSqlDriverSession.TryExecBatch(
   out AResults: TSqlCommandResults): Boolean;
 begin
   AResults := nil;
+  Result := False;
+end;
+
+function TSqlDriverSession.CommitLostToCancel: Boolean;
+begin
   Result := False;
 end;
 

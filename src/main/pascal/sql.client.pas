@@ -2237,7 +2237,16 @@ begin
     end;
     on E: EFiberCancelled do
     begin
-      FTracker.NoteCommandFailure();
+      { Same unknown-outcome rule as the command-set path: a cancel
+        after COMMIT reached the wire is unknown, never rolled back. }
+      if (FConn <> nil) and (FConn.FSession <> nil) and
+        FConn.FSession.CommitLostToCancel() then
+      begin
+        FTracker.MarkUnknown();
+        PoisonParentOnUnknown();
+      end
+      else
+        FTracker.NoteCommandFailure();
       raise;
     end;
     on E: Exception do

@@ -128,6 +128,26 @@ procedure SwallowException(E: Exception);
 begin
 end;
 
+{ True when the set's session transmitted COMMIT and lost the
+  acknowledgement to fibre cancellation. Never raises: an unreadable
+  lease reads as not-lost, preserving the pre-commit cancel outcome. }
+function SetCommitLostToCancel(ALease: TSqlSetLease): Boolean;
+var
+  S: TSqlDriverSession;
+begin
+  Result := False;
+  try
+    if ALease = nil then
+      Exit;
+    S := ALease.LeaseSession();
+    if S <> nil then
+      Result := S.CommitLostToCancel();
+  except
+    on E: Exception do
+      Result := False;
+  end;
+end;
+
 type
   TSqlSetEntry = record
     IsBatch: Boolean;
@@ -713,8 +733,21 @@ begin
         end;
         on E: EFiberCancelled do
         begin
-          SetOutcome(scoNotCommitted);
-          GiveUpLease(True, sdRetire);
+          { A cancel that landed after COMMIT reached the wire leaves
+            the outcome unknown: reporting not-committed would hide a
+            commit that may have taken effect. The driver records the
+            lost acknowledgement on the session (CommitLostToCancel);
+            anything else is a pre-commit cancel with nothing sent. }
+          if SetCommitLostToCancel(FLease) then
+          begin
+            SetOutcome(scoUnknown);
+            GiveUpLease(True, sdUnknown);
+          end
+          else
+          begin
+            SetOutcome(scoNotCommitted);
+            GiveUpLease(True, sdRetire);
+          end;
           raise;
         end;
         on E: Exception do

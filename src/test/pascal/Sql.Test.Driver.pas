@@ -123,6 +123,7 @@ type
     FExecCount: Int64;
     FRowsAffected: Int64;
     FUnknownCount: Boolean;
+    FLostToCancel: Boolean;
   public
     { Last submitted BindCommand inputs (bind-order entries), recorded
       by the S1/X1 suites to observe binding behavior end to end.
@@ -139,6 +140,10 @@ type
     FailRollbackTo: TSqlFakeError;
     FailRelease: TSqlFakeError;
     LoseCommitAck: Boolean;
+    { Lose the COMMIT acknowledgement to fibre cancellation instead:
+      Commit logs 'sent', records the lost acknowledgement and raises
+      EFiberCancelled, so the core must still report unknown. }
+    LoseCommitAckToCancel: Boolean;
     { Last transaction options handed to BeginTx, for the T1 suite. }
     LastTxOptions: TSqlTxOptions;
     LastTxOptionsSeen: Boolean;
@@ -185,6 +190,7 @@ type
     procedure ReleaseSavepoint(const AName: string;
       const AOp: TSqlOperation); override;
     procedure Commit(const AOp: TSqlOperation); override;
+    function CommitLostToCancel: Boolean; override;
     procedure Rollback(const AOp: TSqlOperation); override;
     procedure ResetForReuse(const AOp: TSqlOperation); override;
     procedure Discard; override;
@@ -453,6 +459,8 @@ begin
   FailRollbackTo := NoFakeError();
   FailRelease := NoFakeError();
   LoseCommitAck := False;
+  LoseCommitAckToCancel := False;
+  FLostToCancel := False;
   LastTxOptionsSeen := False;
   FailExecAt := -1;
   FailExecError := NoFakeError();
@@ -681,6 +689,14 @@ begin
   FConnector.LogCall(FSessionId, fckCommit, '', 'sent');
   LastOp := AOp;
   LastOpSeen := True;
+  if LoseCommitAckToCancel then
+  begin
+    FTxActive := False;
+    FImplicitOpen := False;
+    FLostToCancel := True;
+    raise EFiberCancelled.Create('fake commit acknowledgement lost ' +
+      'to cancellation');
+  end;
   if LoseCommitAck then
   begin
     FTxActive := False;
@@ -691,6 +707,11 @@ begin
   end;
   FTxActive := False;
   FImplicitOpen := False;
+end;
+
+function TSqlFakeSession.CommitLostToCancel: Boolean;
+begin
+  Result := FLostToCancel;
 end;
 
 procedure TSqlFakeSession.Rollback(const AOp: TSqlOperation);

@@ -40,6 +40,7 @@ type
     procedure TestCancelPreservedInOwnedSet;
     procedure TestCancelPreservedInJoinedSet;
     procedure TestLostCommitAckUnknown;
+    procedure TestLostCommitAckToCancelUnknown;
     procedure TestSavepointEstablishedAtFactory;
     procedure TestEmptyNameRejected;
     procedure TestLongNameRejected;
@@ -799,6 +800,58 @@ begin
     AssertTrue('outcome kept after close',
       Cmds.Outcome = scoUnknown);
     Cmds.Free();
+  finally
+    Pool.Free();
+    Fake.Free();
+  end;
+end;
+
+{ A private-commit acknowledgement lost to fibre cancellation yields
+  scoUnknown while EFiberCancelled still reaches the caller: a commit
+  that may have taken effect is never reported as not-committed. }
+procedure TC1C2CommandSetTests.TestLostCommitAckToCancelUnknown;
+var
+  Fake: TSqlFakeConnector;
+  Pool: TSqlPool;
+  Conn: TSqlConnection;
+  Cmds: TSqlCommandSet;
+  Res: TSqlCommandResults;
+  S: TSqlFakeSession;
+  Raised: Boolean;
+begin
+  Fake := TSqlFakeConnector.Create(nil);
+  Pool := PoolOfSize(Fake, 1);
+  try
+    Conn := Pool.Acquire(SqlNoDeadline());
+    try
+      S := Fake.LastSession();
+      S.LoseCommitAckToCancel := True;
+      Cmds := AsCommands(Conn).CreateCommandSet();
+      Cmds.Add(UpdateStmt(Conn, 1));
+      Raised := False;
+      try
+        Res := Cmds.Exec();
+        Res.Free();
+      except
+        on E: EFiberCancelled do
+          Raised := True;
+      end;
+      AssertTrue('cancel preserved on lost ack', Raised);
+      AssertTrue('outcome unknown',
+        Cmds.Outcome = scoUnknown);
+      AssertEquals('session retired on unknown', 0,
+        Pool.ActiveSessions());
+      AssertTrue('outcome readable after close',
+        Cmds.Outcome = scoUnknown);
+      Cmds.Close();
+      AssertTrue('outcome kept after close',
+        Cmds.Outcome = scoUnknown);
+      AssertEquals('one commit attempt', 1,
+        Fake.KindCount(fckCommit));
+      Cmds.Free();
+    finally
+      Conn.Free();
+    end;
   finally
     Pool.Free();
     Fake.Free();

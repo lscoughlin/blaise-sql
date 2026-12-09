@@ -29,6 +29,8 @@ type
     procedure TestFailureMarksRollbackRequired;
     procedure TestCommitAfterFailureRejected;
     procedure TestLostCommitAckUnknown;
+    procedure TestLostCommitAckToCancelUnknown;
+    procedure TestPooledLostCommitAckToCancelUnknown;
     procedure TestCommitWithUnreadRowsRejected;
     procedure TestBeginWithCursorRejected;
     procedure TestParentRejectsDuringTx;
@@ -343,6 +345,94 @@ begin
     Tx.Free();
   finally
     CloseDirect(Fake, DB);
+  end;
+end;
+
+{ A commit acknowledgement lost to fibre cancellation is unknown,
+  never reported as rolled back: EFiberCancelled still propagates and
+  the session retires without replay. }
+procedure TT1TransactionTests.TestLostCommitAckToCancelUnknown;
+var
+  Fake: TSqlFakeConnector;
+  DB: TSqlConnection;
+  Tx: TSqlTransaction;
+  S: TSqlFakeSession;
+  Res: TSqlCommandResult;
+  Raised: Boolean;
+begin
+  OpenDirect(Fake, DB);
+  try
+    Tx := DB.BeginTransaction(SqlDefaultTxOptions(),
+      SqlNoDeadline());
+    S := Fake.LastSession();
+    S.LoseCommitAckToCancel := True;
+    Raised := False;
+    try
+      Tx.Commit(SqlNoDeadline());
+    except
+      on E: EFiberCancelled do
+        Raised := True;
+    end;
+    AssertTrue('cancel preserved', Raised);
+    AssertTrue('tx unknown', Tx.State = stUnknown);
+    Raised := False;
+    try
+      Res := DB.Exec('select 1', ZeroParamsShim(), SqlNoDeadline());
+    except
+      on E: ESqlStateError do
+        Raised := True;
+    end;
+    AssertTrue('retired parent rejects use', Raised);
+    Tx.Close();
+    AssertTrue('close preserves unknown', Tx.State = stUnknown);
+    AssertEquals('one commit attempt', 1, Fake.KindCount(fckCommit));
+    Tx.Free();
+  finally
+    CloseDirect(Fake, DB);
+  end;
+end;
+
+{ The pooled transaction path applies the same unknown rule when the
+  commit acknowledgement is lost to cancellation. }
+procedure TT1TransactionTests.TestPooledLostCommitAckToCancelUnknown;
+var
+  Fake: TSqlFakeConnector;
+  Pool: TSqlPool;
+  Conn: TSqlConnection;
+  Tx: TSqlTransaction;
+  S: TSqlFakeSession;
+  Raised: Boolean;
+begin
+  Fake := TSqlFakeConnector.Create(nil);
+  Pool := PoolOfSize(Fake, 1);
+  try
+    Conn := Pool.Acquire(SqlNoDeadline());
+    try
+      Tx := Conn.BeginTransaction(SqlDefaultTxOptions(),
+        SqlNoDeadline());
+      S := Fake.LastSession();
+      S.LoseCommitAckToCancel := True;
+      Raised := False;
+      try
+        Tx.Commit(SqlNoDeadline());
+      except
+        on E: EFiberCancelled do
+          Raised := True;
+      end;
+      AssertTrue('cancel preserved', Raised);
+      AssertTrue('tx unknown', Tx.State = stUnknown);
+      AssertEquals('session retired on unknown', 0,
+        Pool.ActiveSessions());
+      AssertEquals('one commit attempt', 1,
+        Fake.KindCount(fckCommit));
+      Tx.Close();
+      AssertTrue('close preserves unknown', Tx.State = stUnknown);
+    finally
+      Conn.Free();
+    end;
+  finally
+    Pool.Free();
+    Fake.Free();
   end;
 end;
 
