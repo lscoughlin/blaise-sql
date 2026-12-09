@@ -674,338 +674,338 @@ end;
 
 function TSqlRow.Has(AIndex: Int): Boolean;
 begin
-  raise NotYet('TSqlRow.Has');
+  Result := GetItem(AIndex).Exists;
 end;
 
 function TSqlRow.Has(const AName: string): Boolean;
 begin
-  raise NotYet('TSqlRow.Has named');
+  Result := GetItem(AName).Exists;
 end;
 
 function TSqlRow.ReadString(AIndex: Int; out AValue: string): Boolean;
 begin
-  raise NotYet('TSqlRow.ReadString');
+  Result := GetItem(AIndex).ReadString(AValue);
 end;
 
 function TSqlRow.ReadString(const AName: string; out AValue: string): Boolean;
 begin
-  raise NotYet('TSqlRow.ReadString named');
+  Result := GetItem(AName).ReadString(AValue);
 end;
 
 function TSqlRow.ReadString(AIndex: Int;
   out AValues: TStringArray): Boolean;
 begin
-  raise NotYet('TSqlRow.ReadString array');
+  Result := GetItem(AIndex).ReadString(AValues);
 end;
 
 function TSqlRow.ReadString(const AName: string;
   out AValues: TStringArray): Boolean;
 begin
-  raise NotYet('TSqlRow.ReadString named array');
+  Result := GetItem(AName).ReadString(AValues);
 end;
 
 function TSqlRow.ReadBoolean(AIndex: Int; out AValue: Boolean): Boolean;
 begin
-  raise NotYet('TSqlRow.ReadBoolean');
+  Result := GetItem(AIndex).ReadBoolean(AValue);
 end;
 
 function TSqlRow.ReadBoolean(const AName: string;
   out AValue: Boolean): Boolean;
 begin
-  raise NotYet('TSqlRow.ReadBoolean named');
+  Result := GetItem(AName).ReadBoolean(AValue);
 end;
 
 function TSqlRow.ReadBoolean(AIndex: Int;
   out AValues: TBooleanArray): Boolean;
 begin
-  raise NotYet('TSqlRow.ReadBoolean array');
+  Result := GetItem(AIndex).ReadBoolean(AValues);
 end;
 
 function TSqlRow.ReadBoolean(const AName: string;
   out AValues: TBooleanArray): Boolean;
 begin
-  raise NotYet('TSqlRow.ReadBoolean named array');
+  Result := GetItem(AName).ReadBoolean(AValues);
 end;
 
 function TSqlRow.ReadInt64(AIndex: Int; out AValue: Int64): Boolean;
 begin
-  raise NotYet('TSqlRow.ReadInt64');
+  Result := GetItem(AIndex).ReadInt64(AValue);
 end;
 
 function TSqlRow.ReadInt64(const AName: string; out AValue: Int64): Boolean;
 begin
-  raise NotYet('TSqlRow.ReadInt64 named');
+  Result := GetItem(AName).ReadInt64(AValue);
 end;
 
 function TSqlRow.ReadInt64(AIndex: Int; out AValues: TInt64Array): Boolean;
 begin
-  raise NotYet('TSqlRow.ReadInt64 array');
+  Result := GetItem(AIndex).ReadInt64(AValues);
 end;
 
 function TSqlRow.ReadInt64(const AName: string;
   out AValues: TInt64Array): Boolean;
 begin
-  raise NotYet('TSqlRow.ReadInt64 named array');
+  Result := GetItem(AName).ReadInt64(AValues);
 end;
 
 function TSqlRow.ReadUInt64(AIndex: Int; out AValue: UInt64): Boolean;
 begin
-  raise NotYet('TSqlRow.ReadUInt64');
+  Result := GetItem(AIndex).ReadUInt64(AValue);
 end;
 
 function TSqlRow.ReadUInt64(const AName: string;
   out AValue: UInt64): Boolean;
 begin
-  raise NotYet('TSqlRow.ReadUInt64 named');
+  Result := GetItem(AName).ReadUInt64(AValue);
 end;
 
 function TSqlRow.ReadUInt64(AIndex: Int;
   out AValues: TUInt64Array): Boolean;
 begin
-  raise NotYet('TSqlRow.ReadUInt64 array');
+  Result := GetItem(AIndex).ReadUInt64(AValues);
 end;
 
 function TSqlRow.ReadUInt64(const AName: string;
   out AValues: TUInt64Array): Boolean;
 begin
-  raise NotYet('TSqlRow.ReadUInt64 named array');
+  Result := GetItem(AName).ReadUInt64(AValues);
 end;
 
 function TSqlRow.ReadFloat64(AIndex: Int; out AValue: Float64): Boolean;
 begin
-  raise NotYet('TSqlRow.ReadFloat64');
+  Result := GetItem(AIndex).ReadFloat64(AValue);
 end;
 
 function TSqlRow.ReadFloat64(const AName: string;
   out AValue: Float64): Boolean;
 begin
-  raise NotYet('TSqlRow.ReadFloat64 named');
+  Result := GetItem(AName).ReadFloat64(AValue);
 end;
 
 function TSqlRow.ReadFloat64(AIndex: Int;
   out AValues: TFloat64Array): Boolean;
 begin
-  raise NotYet('TSqlRow.ReadFloat64 array');
+  Result := GetItem(AIndex).ReadFloat64(AValues);
 end;
 
 function TSqlRow.ReadFloat64(const AName: string;
   out AValues: TFloat64Array): Boolean;
 begin
-  raise NotYet('TSqlRow.ReadFloat64 named array');
+  Result := GetItem(AName).ReadFloat64(AValues);
 end;
 
 function TSqlRow.ReadDecimal(AIndex: Int; out ADecimal: TDecimal): Boolean;
 begin
-  raise NotYet('TSqlRow.ReadDecimal');
+  Result := GetItem(AIndex).ReadDecimal(ADecimal);
 end;
 
 function TSqlRow.ReadDecimal(const AName: string;
   out ADecimal: TDecimal): Boolean;
 begin
-  raise NotYet('TSqlRow.ReadDecimal named');
+  Result := GetItem(AName).ReadDecimal(ADecimal);
 end;
 
 function TSqlRow.ReadDecimal(AIndex: Int;
   out AValues: TDecimalArray): Boolean;
 begin
-  raise NotYet('TSqlRow.ReadDecimal array');
+  Result := GetItem(AIndex).ReadDecimal(AValues);
 end;
 
 function TSqlRow.ReadDecimal(const AName: string;
   out AValues: TDecimalArray): Boolean;
 begin
-  raise NotYet('TSqlRow.ReadDecimal named array');
+  Result := GetItem(AName).ReadDecimal(AValues);
 end;
 
 function TSqlRow.ReadUuid(AIndex: Int; out AValue: TUuid): Boolean;
 begin
-  raise NotYet('TSqlRow.ReadUuid');
+  Result := GetItem(AIndex).ReadUuid(AValue);
 end;
 
 function TSqlRow.ReadUuid(const AName: string; out AValue: TUuid): Boolean;
 begin
-  raise NotYet('TSqlRow.ReadUuid named');
+  Result := GetItem(AName).ReadUuid(AValue);
 end;
 
 function TSqlRow.ReadUuid(AIndex: Int; out AValues: TUuidArray): Boolean;
 begin
-  raise NotYet('TSqlRow.ReadUuid array');
+  Result := GetItem(AIndex).ReadUuid(AValues);
 end;
 
 function TSqlRow.ReadUuid(const AName: string;
   out AValues: TUuidArray): Boolean;
 begin
-  raise NotYet('TSqlRow.ReadUuid named array');
+  Result := GetItem(AName).ReadUuid(AValues);
 end;
 
 function TSqlRow.ReadDate(AIndex: Int; out AValue: TDate): Boolean;
 begin
-  raise NotYet('TSqlRow.ReadDate');
+  Result := GetItem(AIndex).ReadDate(AValue);
 end;
 
 function TSqlRow.ReadDate(const AName: string; out AValue: TDate): Boolean;
 begin
-  raise NotYet('TSqlRow.ReadDate named');
+  Result := GetItem(AName).ReadDate(AValue);
 end;
 
 function TSqlRow.ReadDate(AIndex: Int; out AValues: TDateArray): Boolean;
 begin
-  raise NotYet('TSqlRow.ReadDate array');
+  Result := GetItem(AIndex).ReadDate(AValues);
 end;
 
 function TSqlRow.ReadDate(const AName: string;
   out AValues: TDateArray): Boolean;
 begin
-  raise NotYet('TSqlRow.ReadDate named array');
+  Result := GetItem(AName).ReadDate(AValues);
 end;
 
 function TSqlRow.ReadTime(AIndex: Int; out AValue: TTime): Boolean;
 begin
-  raise NotYet('TSqlRow.ReadTime');
+  Result := GetItem(AIndex).ReadTime(AValue);
 end;
 
 function TSqlRow.ReadTime(const AName: string; out AValue: TTime): Boolean;
 begin
-  raise NotYet('TSqlRow.ReadTime named');
+  Result := GetItem(AName).ReadTime(AValue);
 end;
 
 function TSqlRow.ReadTime(AIndex: Int; out AValues: TTimeArray): Boolean;
 begin
-  raise NotYet('TSqlRow.ReadTime array');
+  Result := GetItem(AIndex).ReadTime(AValues);
 end;
 
 function TSqlRow.ReadTime(const AName: string;
   out AValues: TTimeArray): Boolean;
 begin
-  raise NotYet('TSqlRow.ReadTime named array');
+  Result := GetItem(AName).ReadTime(AValues);
 end;
 
 function TSqlRow.ReadDateTime(AIndex: Int; out AValue: TDateTime): Boolean;
 begin
-  raise NotYet('TSqlRow.ReadDateTime');
+  Result := GetItem(AIndex).ReadDateTime(AValue);
 end;
 
 function TSqlRow.ReadDateTime(const AName: string;
   out AValue: TDateTime): Boolean;
 begin
-  raise NotYet('TSqlRow.ReadDateTime named');
+  Result := GetItem(AName).ReadDateTime(AValue);
 end;
 
 function TSqlRow.ReadDateTime(AIndex: Int;
   out AValues: TDateTimeArray): Boolean;
 begin
-  raise NotYet('TSqlRow.ReadDateTime array');
+  Result := GetItem(AIndex).ReadDateTime(AValues);
 end;
 
 function TSqlRow.ReadDateTime(const AName: string;
   out AValues: TDateTimeArray): Boolean;
 begin
-  raise NotYet('TSqlRow.ReadDateTime named array');
+  Result := GetItem(AName).ReadDateTime(AValues);
 end;
 
 function TSqlRow.ReadInstant(AIndex: Int; out AValue: TInstant): Boolean;
 begin
-  raise NotYet('TSqlRow.ReadInstant');
+  Result := GetItem(AIndex).ReadInstant(AValue);
 end;
 
 function TSqlRow.ReadInstant(const AName: string;
   out AValue: TInstant): Boolean;
 begin
-  raise NotYet('TSqlRow.ReadInstant named');
+  Result := GetItem(AName).ReadInstant(AValue);
 end;
 
 function TSqlRow.ReadInstant(AIndex: Int;
   out AValues: TInstantArray): Boolean;
 begin
-  raise NotYet('TSqlRow.ReadInstant array');
+  Result := GetItem(AIndex).ReadInstant(AValues);
 end;
 
 function TSqlRow.ReadInstant(const AName: string;
   out AValues: TInstantArray): Boolean;
 begin
-  raise NotYet('TSqlRow.ReadInstant named array');
+  Result := GetItem(AName).ReadInstant(AValues);
 end;
 
 function TSqlRow.ReadDuration(AIndex: Int; out AValue: TDuration): Boolean;
 begin
-  raise NotYet('TSqlRow.ReadDuration');
+  Result := GetItem(AIndex).ReadDuration(AValue);
 end;
 
 function TSqlRow.ReadDuration(const AName: string;
   out AValue: TDuration): Boolean;
 begin
-  raise NotYet('TSqlRow.ReadDuration named');
+  Result := GetItem(AName).ReadDuration(AValue);
 end;
 
 function TSqlRow.ReadDuration(AIndex: Int;
   out AValues: TDurationArray): Boolean;
 begin
-  raise NotYet('TSqlRow.ReadDuration array');
+  Result := GetItem(AIndex).ReadDuration(AValues);
 end;
 
 function TSqlRow.ReadDuration(const AName: string;
   out AValues: TDurationArray): Boolean;
 begin
-  raise NotYet('TSqlRow.ReadDuration named array');
+  Result := GetItem(AName).ReadDuration(AValues);
 end;
 
 function TSqlRow.ReadOriginalOffset(AIndex: Int;
   out AValue: TTimeZoneOffset): Boolean;
 begin
-  raise NotYet('TSqlRow.ReadOriginalOffset');
+  Result := GetItem(AIndex).ReadOriginalOffset(AValue);
 end;
 
 function TSqlRow.ReadOriginalOffset(const AName: string;
   out AValue: TTimeZoneOffset): Boolean;
 begin
-  raise NotYet('TSqlRow.ReadOriginalOffset named');
+  Result := GetItem(AName).ReadOriginalOffset(AValue);
 end;
 
 function TSqlRow.ReadStream(AIndex: Int; out AValue: IInputStream): Boolean;
 begin
-  raise NotYet('TSqlRow.ReadStream');
+  Result := GetItem(AIndex).ReadStream(AValue);
 end;
 
 function TSqlRow.ReadStream(const AName: string;
   out AValue: IInputStream): Boolean;
 begin
-  raise NotYet('TSqlRow.ReadStream named');
+  Result := GetItem(AName).ReadStream(AValue);
 end;
 
 function TSqlRow.ReadTextStream(AIndex: Int;
   out AValue: TStreamReader): Boolean;
 begin
-  raise NotYet('TSqlRow.ReadTextStream');
+  Result := GetItem(AIndex).ReadTextStream(AValue);
 end;
 
 function TSqlRow.ReadTextStream(const AName: string;
   out AValue: TStreamReader): Boolean;
 begin
-  raise NotYet('TSqlRow.ReadTextStream named');
+  Result := GetItem(AName).ReadTextStream(AValue);
 end;
 
 function TSqlRow.ReadJSONObject(AIndex: Int;
   out AValue: TJSONObject): Boolean;
 begin
-  raise NotYet('TSqlRow.ReadJSONObject');
+  Result := GetItem(AIndex).ReadJSONObject(AValue);
 end;
 
 function TSqlRow.ReadJSONObject(const AName: string;
   out AValue: TJSONObject): Boolean;
 begin
-  raise NotYet('TSqlRow.ReadJSONObject named');
+  Result := GetItem(AName).ReadJSONObject(AValue);
 end;
 
 function TSqlRow.ReadXMLDocument(AIndex: Int;
   out AValue: TXMLDocument): Boolean;
 begin
-  raise NotYet('TSqlRow.ReadXMLDocument');
+  Result := GetItem(AIndex).ReadXMLDocument(AValue);
 end;
 
 function TSqlRow.ReadXMLDocument(const AName: string;
   out AValue: TXMLDocument): Boolean;
 begin
-  raise NotYet('TSqlRow.ReadXMLDocument named');
+  Result := GetItem(AName).ReadXMLDocument(AValue);
 end;
 
 end.
