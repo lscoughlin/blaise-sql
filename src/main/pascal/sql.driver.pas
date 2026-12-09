@@ -33,6 +33,8 @@ type
     Binds: array of TSqlValue;
   end;
 
+  TSqlBoundCommandArray = array of TSqlBoundCommand;
+
   TSqlDriverCursor = class
     function ColumnCount: Int; virtual; abstract;
     function Column(AIndex: Int): TSqlColumn; virtual; abstract;
@@ -66,6 +68,9 @@ type
     procedure Commit(const AOp: TSqlOperation); virtual; abstract;
     procedure Rollback(const AOp: TSqlOperation); virtual; abstract;
     procedure ResetForReuse(const AOp: TSqlOperation); virtual; abstract;
+    { Retire the session immediately. Idempotent: repeated calls are
+      safe (the pool may retire an already-discarded session while
+      settling concurrent failures). }
     procedure Discard; virtual; abstract;
     { Optional batch hook (rewrite contract). Return True and fill AResults
       with one entry per input, in order, when the driver executes the whole
