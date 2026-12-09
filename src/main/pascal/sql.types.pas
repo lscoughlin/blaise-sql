@@ -280,6 +280,13 @@ function SqlColumnEx(const AName: string; AOrdinal: Int; AKind: TSqlKind;
   stored payload is shared, never copied. Missing stays Missing. }
 function SqlCell(const AColumn: TSqlColumn;
   const AValue: TSqlValue): TSqlValue;
+{ Deep snapshot of one cell for row ownership (card R1/R2 seam). Mutable
+  dynamic-array payloads (binary bytes and every typed array) are copied
+  so a driver fetch-buffer reuse cannot mutate a retained row. Strings,
+  decimals and payload storage are shared: strings are made unique on
+  write, decimals are immutable values and storage is immutable by
+  contract. Metadata (name, ordinal, kind) is preserved. }
+function SqlSnapshotValue(const AValue: TSqlValue): TSqlValue;
 function SqlParam(const AName: string; const AValue: TSqlValue): TSqlParam;
 function SqlNoDeadline: TSqlOperation;
 function SqlDeadline(ADeadlineNs: Int64): TSqlOperation;
@@ -796,6 +803,52 @@ begin
   Result.FName := AColumn.Name;
   Result.FOrdinal := AColumn.Ordinal;
   Result.FSqlKind := AColumn.SqlKind;
+end;
+
+function SqlSnapshotValue(const AValue: TSqlValue): TSqlValue;
+var
+  I: Int;
+begin
+  Result := AValue;
+  SetLength(Result.FBytes, Length(AValue.FBytes));
+  for I := 0 to High(AValue.FBytes) do
+    Result.FBytes[I] := AValue.FBytes[I];
+  SetLength(Result.FStrArray, Length(AValue.FStrArray));
+  for I := 0 to High(AValue.FStrArray) do
+    Result.FStrArray[I] := AValue.FStrArray[I];
+  SetLength(Result.FBoolArray, Length(AValue.FBoolArray));
+  for I := 0 to High(AValue.FBoolArray) do
+    Result.FBoolArray[I] := AValue.FBoolArray[I];
+  SetLength(Result.FIntArray, Length(AValue.FIntArray));
+  for I := 0 to High(AValue.FIntArray) do
+    Result.FIntArray[I] := AValue.FIntArray[I];
+  SetLength(Result.FUIntArray, Length(AValue.FUIntArray));
+  for I := 0 to High(AValue.FUIntArray) do
+    Result.FUIntArray[I] := AValue.FUIntArray[I];
+  SetLength(Result.FFloatArray, Length(AValue.FFloatArray));
+  for I := 0 to High(AValue.FFloatArray) do
+    Result.FFloatArray[I] := AValue.FFloatArray[I];
+  SetLength(Result.FDecArray, Length(AValue.FDecArray));
+  for I := 0 to High(AValue.FDecArray) do
+    Result.FDecArray[I] := AValue.FDecArray[I];
+  SetLength(Result.FUuidArray, Length(AValue.FUuidArray));
+  for I := 0 to High(AValue.FUuidArray) do
+    Result.FUuidArray[I] := AValue.FUuidArray[I];
+  SetLength(Result.FDateArray, Length(AValue.FDateArray));
+  for I := 0 to High(AValue.FDateArray) do
+    Result.FDateArray[I] := AValue.FDateArray[I];
+  SetLength(Result.FTimeArray, Length(AValue.FTimeArray));
+  for I := 0 to High(AValue.FTimeArray) do
+    Result.FTimeArray[I] := AValue.FTimeArray[I];
+  SetLength(Result.FDateTimeArray, Length(AValue.FDateTimeArray));
+  for I := 0 to High(AValue.FDateTimeArray) do
+    Result.FDateTimeArray[I] := AValue.FDateTimeArray[I];
+  SetLength(Result.FInstantArray, Length(AValue.FInstantArray));
+  for I := 0 to High(AValue.FInstantArray) do
+    Result.FInstantArray[I] := AValue.FInstantArray[I];
+  SetLength(Result.FDurArray, Length(AValue.FDurArray));
+  for I := 0 to High(AValue.FDurArray) do
+    Result.FDurArray[I] := AValue.FDurArray[I];
 end;
 
 function SqlParam(const AName: string; const AValue: TSqlValue): TSqlParam;
