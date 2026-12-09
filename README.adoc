@@ -1,0 +1,40 @@
+= blaise-sql
+
+Driver-neutral SQL library for Blaise (core contract scaffold, card K0).
+
+== Units
+
+* `Sql.Types` — logical kinds, column metadata, the `TSqlValue` record
+  surface, one-shot parameters, operations, transaction options, the
+  error/disposition vocabulary and the value constructors frozen by K0.
+* `Sql.Driver` — abstract connector/session/cursor hooks plus the optional
+  batch hook (`TryExecBatch`, default: scalar fallback).
+* `Sql.Core` — implementation-only: lease-generation guard, owner identity,
+  immutable statement snapshots and the guarded execution port. Application
+  code must use `Sql.Client`/`Sql.Pool`, not this unit, directly.
+* `Sql.Client` — public commands and handles: `TSqlCommands`,
+  `TSqlPreparedStatement` binders, `TSqlStatement`, `TBatchStatement`,
+  `TSqlCommandSet`, `TSqlRowSet`, rows, both enumerators, connection,
+  transaction, guarded capabilities and `SqlConnect`.
+* `Sql.Pool` — pool options and the shareable `TSqlPool`.
+
+== Status
+
+K0 publishes signatures and the K0-owned seams (pattern plumbing, guard,
+owner identity, snapshots, capability base, error vocabulary). Every stub
+body raises `ESqlNotImplemented` until its owning card lands: V1/V2 (value
+and payload bodies), R1/R2 (rows and row sets), S1/S2 (bindings, batches),
+X1 (direct execution), T1 (transactions), P1 (pool), C1/C2 (command sets).
+
+== Verification
+
+Run the registered suites through PasBuild (`test/framework=blaise`):
+
+[source,sh]
+----
+"$PB" compile -p release --compiler "$BLAISE"
+"$PB" test --compiler "$BLAISE"
+----
+
+Heavy builds and test runs execute on the integration host per the SQL
+runbook, never on the development laptop.

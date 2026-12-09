@@ -1,0 +1,32 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<project>
+  <name>blaise-sql</name>
+  <version>0.1.0-SNAPSHOT</version>
+  <license>BSD-3-Clause</license>
+  <description>Driver-neutral SQL library for Blaise (core contracts, values, pooled leases, prepared statements, command sets)</description>
+
+  <build>
+    <packaging>library</packaging>
+  </build>
+
+  <test>
+    <framework>blaise</framework>
+    <testSource>TestRunner.pas</testSource>
+  </test>
+
+  <profiles>
+    <profile>
+      <id>debug</id>
+      <defines>
+        <define>DEBUG</define>
+      </defines>
+    </profile>
+    <profile>
+      <id>release</id>
+      <defines>
+        <define>RELEASE</define>
+      </defines>
+    </profile>
+  </profiles>
+
+</project>
