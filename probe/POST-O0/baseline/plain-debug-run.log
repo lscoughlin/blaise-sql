@@ -1,0 +1,19 @@
+P0 plain exec direct affected=0
+P0 plain query direct rows=0
+P0 plain prepared affected=0
+P0 plain tx committed
+P0 plain exec checkout affected=0
+P0 plain query checkout rows=0
+P0 plain exec pool affected=0
+P0 plain query pool rows=0
+P0 plain pool active=1 idle=1 waiters=0
+P0 layout TSqlPoolOptions=16
+P0 layout TSqlOperation=16
+P0 layout TSqlCommandResult=16
+P0 layout TSqlBinding=400
+P0 layout TSqlBoundCommand=24
+P0 layout TSqlValue=376
+P0 layout TSqlParam=384
+P0 layout TSqlTxOptions=8
+P0 layout TSqlColumn=56
+P0 plain done failed=0

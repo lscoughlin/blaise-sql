@@ -1,0 +1,34 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<project>
+  <name>p0-mixed-consumer</name>
+  <version>1.0.0</version>
+  <description>POST-O0 probe: mixed baseline consumer over the installed blaise-sql package. Ordinary direct + pooled handles alongside the separate P0Observed wrappers in one process.</description>
+
+  <build>
+    <mainSource>mixed.pas</mainSource>
+    <executableName>mixed</executableName>
+  </build>
+
+  <profiles>
+    <profile>
+      <id>debug</id>
+      <defines>
+        <define>DEBUG</define>
+      </defines>
+    </profile>
+    <profile>
+      <id>release</id>
+      <defines>
+        <define>RELEASE</define>
+      </defines>
+    </profile>
+  </profiles>
+
+  <dependencies>
+    <dependency>
+      <name>blaise-sql</name>
+      <version>0.1.0-SNAPSHOT</version>
+    </dependency>
+  </dependencies>
+
+</project>
