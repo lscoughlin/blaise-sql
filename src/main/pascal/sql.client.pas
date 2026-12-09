@@ -374,20 +374,30 @@ function SqlConnect(AConnector: TSqlConnector;
 
 implementation
 
+uses
+  Sql.Leases, Sql.RowSets;
+
 type
-  { Direct (non-pooled) checkout. Owns one physical session, its lease
-    guard, owner identity and a session-bound execution port. Card X1
-    owns this route; pool, transaction and command-set owners arrive
-    with cards P1, T1, C1/C2 and reuse the same port. }
+  { Direct (non-pooled) checkout. Owns one physical session, one owner
+    identity, a session-bound execution port and the L1 checkout that
+    carries the single active wire operation and the single attached
+    cursor. Card X1 owns this route; pool, transaction and command-set
+    owners arrive with cards P1, T1, C1/C2 and reuse the same port.
+    Query results are R2 cursor row sets streaming on the checkout
+    (card R2 owns rows and row sets); a settled checkout is replaced
+    with a fresh generation, and superseded generations stay alive
+    until the connection is destroyed so retained row sets keep
+    raising ESqlStateError instead of touching a freed checkout. }
   TSqlDirectConnection = class(TSqlConnection)
   private
     FConnector: TSqlConnector;
     FSession: TSqlDriverSession;
     FPort: TSqlSessionPort;
-    FGuard: TSqlLeaseGuard;
     FOwner: TSqlOwner;
+    FCheckout: TSqlCheckout;
+    FRetired: array of TSqlCheckout;
+    FGeneration: Int64;
     FPattern: TSqlNamedVariablePattern;
-    FActiveCursors: Int;
     FClosed: Boolean;
   public
     constructor Create(AConnector: TSqlConnector;
@@ -395,8 +405,9 @@ type
     destructor Destroy; override;
     procedure RequireOpen(const AOp: string);
     procedure RequireIdle(const AOp: string);
-    procedure CursorOpened;
-    procedure CursorReleased;
+    procedure EnsureLiveCheckout;
+    function WrapCursor(ACursor: TSqlDriverCursor;
+      const AOp: TSqlOperation): TSqlRowSet;
     function ExecSnapshot(const ASnap: TSqlStatementSnapshot;
       const AOp: TSqlOperation): TSqlCommandResult;
     function OpenSnapshot(const ASnap: TSqlStatementSnapshot;
@@ -446,79 +457,6 @@ type
   public
     constructor Create(AConn: TSqlDirectConnection; const ASql: string;
       APattern: TSqlNamedVariablePattern);
-  end;
-
-  { Minimal cursor-backed row for the X1 query path. Carries its own
-    projected columns and owned cells; it stays readable after the row
-    set closes and after the statement is released. Card R1 owns the
-    full row contract and reader bodies. }
-  TSqlDirectRow = class(TSqlRow)
-  private
-    FColumns: TSqlColumnArray;
-    FValues: array of TSqlValue;
-  public
-    constructor Create(const AColumns: TSqlColumnArray;
-      const AValues: array of TSqlValue);
-    function GetColumnCount: Int; override;
-    function GetColumns: TSqlColumnArray; override;
-    function GetNames: TStringArray; override;
-    function GetEnumerator: TSqlValueEnumerator; override;
-    function GetItem(AIndex: Int): TSqlValue; overload; override;
-    function GetItem(const AName: string): TSqlValue; overload; override;
-  end;
-
-  TSqlDirectValueEnumerator = class(TSqlValueEnumerator)
-  private
-    FRow: TSqlRow;
-    FValues: array of TSqlValue;
-    FPos: Int;
-  public
-    constructor Create(ARow: TSqlRow;
-      const AValues: array of TSqlValue);
-    function MoveNext: Boolean; override;
-    function GetCurrent: TSqlValue; override;
-  end;
-
-  { Minimal streaming row set for the X1 query path. Columns are
-    available before the first fetch. A late fetch or finish failure
-    surfaces on the fetching call. Early Close abandons unread output.
-    The set holds the connection (and its lease guard) so rows outlive
-    the initiating statement; closing the connection revokes the guard
-    and every later fetch raises. Card R2 owns the full row-set
-    contract. }
-  TSqlDirectRowSet = class(TSqlRowSet)
-  private
-    FConn: TSqlDirectConnection;
-    FCursor: TSqlDriverCursor;
-    FGuard: TSqlLeaseGuard;
-    FOp: TSqlOperation;
-    FColumns: TSqlColumnArray;
-    FIssued: Boolean;
-    FClosed: Boolean;
-    FFinished: Boolean;
-    FReleased: Boolean;
-    procedure ReleaseParent;
-  public
-    constructor Create(AConn: TSqlDirectConnection;
-      ACursor: TSqlDriverCursor; AGuard: TSqlLeaseGuard;
-      const AOp: TSqlOperation);
-    destructor Destroy; override;
-    function GetColumns: TSqlColumnArray; override;
-    procedure DoClose; override;
-    function GetEnumerator: TSqlRowEnumerator; override;
-    function ColumnCount: Int; override;
-    function Column(AIndex: Int): TSqlColumn; override;
-    function FetchNext(out ARow: TSqlRow): Boolean;
-  end;
-
-  TSqlDirectRowEnumerator = class(TSqlRowEnumerator)
-  private
-    FSet: TSqlDirectRowSet;
-    FRow: TSqlRow;
-  public
-    constructor Create(ASet: TSqlDirectRowSet);
-    function MoveNext: Boolean; override;
-    function GetCurrent: TSqlRow; override;
   end;
 
 procedure FailBindClient(const AOp, AMsg: string);
@@ -1416,14 +1354,17 @@ begin
   FConnector := AConnector;
   FSession := ASession;
   FOwner := TSqlOwner.Create(NextOwnerId());
-  FGuard := TSqlLeaseGuard.Create(1, FOwner.Id);
+  FGeneration := 1;
+  FCheckout := TSqlCheckout.Create(ASession, FOwner, FGeneration);
+  SetLength(FRetired, 0);
   FPort := TSqlSessionPort.Create(ASession);
   FPattern := APattern;
-  FActiveCursors := 0;
   FClosed := False;
 end;
 
 destructor TSqlDirectConnection.Destroy;
+var
+  I: Int;
 begin
   try
     Close();
@@ -1433,7 +1374,10 @@ begin
     end;
   end;
   FPort.Free();
-  FGuard.Free();
+  if FCheckout <> nil then
+    FCheckout.Free();
+  for I := 0 to High(FRetired) do
+    FRetired[I].Free();
   FOwner.Free();
   inherited Destroy();
 end;
@@ -1447,21 +1391,61 @@ end;
 
 procedure TSqlDirectConnection.RequireIdle(const AOp: string);
 begin
-  if FActiveCursors > 0 then
+  if (FCheckout <> nil) and (FCheckout.State = lsActive) and
+    FCheckout.CursorAttached then
     raise ESqlStateError.Create(
       'Connection has an open row set; close it before issuing another command',
       'blaise-sql', AOp, '', 0, sdUsable);
 end;
 
-procedure TSqlDirectConnection.CursorOpened;
+{ A settled checkout is terminal: row-set EOF, Close, retirement or a
+  failed stream all settle it. The next command mints a fresh
+  generation on the same session; the superseded object is retained
+  so live row sets still reference a valid checkout. }
+procedure TSqlDirectConnection.EnsureLiveCheckout;
+var
+  N: Int;
 begin
-  FActiveCursors := FActiveCursors + 1;
+  if (FCheckout <> nil) and (FCheckout.State = lsActive) then
+    Exit;
+  if FCheckout <> nil then
+  begin
+    N := Length(FRetired);
+    SetLength(FRetired, N + 1);
+    FRetired[N] := FCheckout;
+  end;
+  FGeneration := FGeneration + 1;
+  FCheckout := TSqlCheckout.Create(FSession, FOwner, FGeneration);
 end;
 
-procedure TSqlDirectConnection.CursorReleased;
+{ Snapshot the cursor projection, then stream it as an R2 row set on
+  the checkout. The row set acquires the single wire operation and
+  cursor slot; a construction failure finishes the cursor so the
+  checkout stays idle. }
+function TSqlDirectConnection.WrapCursor(ACursor: TSqlDriverCursor;
+  const AOp: TSqlOperation): TSqlRowSet;
+var
+  Cols: TSqlColumnArray;
+  I: Int;
 begin
-  if FActiveCursors > 0 then
-    FActiveCursors := FActiveCursors - 1;
+  SetLength(Cols, ACursor.ColumnCount());
+  for I := 0 to High(Cols) do
+    Cols[I] := ACursor.Column(I);
+  try
+    Result := NewSqlRowSet(FCheckout, ACursor, Cols, AOp);
+  except
+    on E: Exception do
+    begin
+      try
+        ACursor.Finish(AOp);
+      except
+        on F: Exception do
+        begin
+        end;
+      end;
+      raise;
+    end;
+  end;
 end;
 
 function TSqlDirectConnection.ExecSnapshot(
@@ -1469,8 +1453,9 @@ function TSqlDirectConnection.ExecSnapshot(
   const AOp: TSqlOperation): TSqlCommandResult;
 begin
   RequireOpen('exec');
+  EnsureLiveCheckout();
   RequireIdle('exec');
-  Result := FPort.ExecCommand(FOwner, FGuard, ASnap, AOp);
+  Result := FPort.ExecCommand(FOwner, FCheckout.Guard, ASnap, AOp);
 end;
 
 function TSqlDirectConnection.OpenSnapshot(
@@ -1478,8 +1463,9 @@ function TSqlDirectConnection.OpenSnapshot(
   const AOp: TSqlOperation): TSqlDriverCursor;
 begin
   RequireOpen('query');
+  EnsureLiveCheckout();
   RequireIdle('query');
-  Result := FPort.OpenCursor(FOwner, FGuard, ASnap, AOp);
+  Result := FPort.OpenCursor(FOwner, FCheckout.Guard, ASnap, AOp);
 end;
 
 function TSqlDirectConnection.CreateCommandSet: TSqlCommandSet;
@@ -1527,8 +1513,7 @@ var
   Cursor: TSqlDriverCursor;
 begin
   Cursor := OpenSnapshot(ParamsSnapshot(ASql, FPattern, AParams), AOp);
-  Result := TSqlDirectRowSet.Create(Self, Cursor, FGuard, AOp);
-  CursorOpened();
+  Result := WrapCursor(Cursor, AOp);
 end;
 
 function TSqlDirectConnection.GetNamedVariablePattern:
@@ -1557,11 +1542,32 @@ begin
 end;
 
 procedure TSqlDirectConnection.Close;
+var
+  I: Int;
 begin
   if FClosed then
     Exit;
   FClosed := True;
-  FGuard.Revoke();
+  { Retiring revokes every checkout guard, so live row sets fail their
+    next fetch with ESqlStateError; the session is discarded once. }
+  try
+    if FCheckout <> nil then
+      FCheckout.Retire(sdRetire);
+  except
+    on E: Exception do
+    begin
+    end;
+  end;
+  for I := 0 to High(FRetired) do
+  begin
+    try
+      FRetired[I].Retire(sdRetire);
+    except
+      on E: Exception do
+      begin
+      end;
+    end;
+  end;
   FSession.Discard();
 end;
 
@@ -1582,8 +1588,7 @@ var
 begin
   Op := SqlNoDeadline();
   Cursor := FConn.OpenSnapshot(Snapshot(), Op);
-  Result := TSqlDirectRowSet.Create(FConn, Cursor, FConn.FGuard, Op);
-  FConn.CursorOpened();
+  Result := FConn.WrapCursor(Cursor, Op);
 end;
 
 function TSqlDirectStatement.Query(const AOp: TSqlOperation): TSqlRowSet;
@@ -1591,8 +1596,7 @@ var
   Cursor: TSqlDriverCursor;
 begin
   Cursor := FConn.OpenSnapshot(Snapshot(), AOp);
-  Result := TSqlDirectRowSet.Create(FConn, Cursor, FConn.FGuard, AOp);
-  FConn.CursorOpened();
+  Result := FConn.WrapCursor(Cursor, AOp);
 end;
 
 function TSqlDirectStatement.Exec: TSqlCommandResult;
@@ -1614,274 +1618,6 @@ begin
   inherited Create();
   FConn := AConn;
   InitBindings(AConn.FOwner, ASql, APattern);
-end;
-
-{ TSqlDirectRow }
-
-constructor TSqlDirectRow.Create(const AColumns: TSqlColumnArray;
-  const AValues: array of TSqlValue);
-var
-  I: Int;
-begin
-  inherited Create();
-  SetLength(FColumns, Length(AColumns));
-  for I := 0 to High(AColumns) do
-    FColumns[I] := AColumns[I];
-  SetLength(FValues, Length(AValues));
-  for I := 0 to High(AValues) do
-    FValues[I] := AValues[I];
-end;
-
-function TSqlDirectRow.GetColumnCount: Int;
-begin
-  Result := Length(FColumns);
-end;
-
-function TSqlDirectRow.GetColumns: TSqlColumnArray;
-var
-  I: Int;
-begin
-  SetLength(Result, Length(FColumns));
-  for I := 0 to High(FColumns) do
-    Result[I] := FColumns[I];
-end;
-
-function TSqlDirectRow.GetNames: TStringArray;
-var
-  I: Int;
-begin
-  SetLength(Result, Length(FColumns));
-  for I := 0 to High(FColumns) do
-    Result[I] := FColumns[I].Name;
-end;
-
-function TSqlDirectRow.GetEnumerator: TSqlValueEnumerator;
-begin
-  Result := TSqlDirectValueEnumerator.Create(Self, FValues);
-end;
-
-function TSqlDirectRow.GetItem(AIndex: Int): TSqlValue;
-begin
-  if (AIndex < 0) or (AIndex >= Length(FValues)) then
-  begin
-    Result := SqlMissing();
-    Exit;
-  end;
-  Result := FValues[AIndex];
-end;
-
-function TSqlDirectRow.GetItem(const AName: string): TSqlValue;
-var
-  I: Int;
-begin
-  for I := 0 to High(FValues) do
-    if FValues[I].Name = AName then
-    begin
-      Result := FValues[I];
-      Exit;
-    end;
-  Result := SqlMissing();
-end;
-
-{ TSqlDirectValueEnumerator }
-
-constructor TSqlDirectValueEnumerator.Create(ARow: TSqlRow;
-  const AValues: array of TSqlValue);
-var
-  I: Int;
-begin
-  inherited Create();
-  FRow := ARow;
-  SetLength(FValues, Length(AValues));
-  for I := 0 to High(AValues) do
-    FValues[I] := AValues[I];
-  FPos := -1;
-end;
-
-function TSqlDirectValueEnumerator.MoveNext: Boolean;
-begin
-  FPos := FPos + 1;
-  Result := FPos <= High(FValues);
-end;
-
-function TSqlDirectValueEnumerator.GetCurrent: TSqlValue;
-begin
-  if (FPos < 0) or (FPos > High(FValues)) then
-    raise ESqlStateError.Create(
-      'Value enumerator is not positioned on a cell', 'blaise-sql',
-      'current', '', 0, sdUsable);
-  Result := FValues[FPos];
-end;
-
-{ TSqlDirectRowSet }
-
-constructor TSqlDirectRowSet.Create(AConn: TSqlDirectConnection;
-  ACursor: TSqlDriverCursor; AGuard: TSqlLeaseGuard;
-  const AOp: TSqlOperation);
-var
-  I: Int;
-begin
-  inherited Create();
-  FConn := AConn;
-  FCursor := ACursor;
-  FGuard := AGuard;
-  FOp := AOp;
-  SetLength(FColumns, ACursor.ColumnCount());
-  for I := 0 to High(FColumns) do
-    FColumns[I] := ACursor.Column(I);
-  FIssued := False;
-  FClosed := False;
-  FFinished := False;
-  FReleased := False;
-end;
-
-destructor TSqlDirectRowSet.Destroy;
-begin
-  try
-    DoClose();
-  except
-    on E: Exception do
-    begin
-    end;
-  end;
-  inherited Destroy();
-end;
-
-procedure TSqlDirectRowSet.ReleaseParent;
-begin
-  if not FReleased then
-  begin
-    FReleased := True;
-    FConn.CursorReleased();
-  end;
-end;
-
-function TSqlDirectRowSet.GetColumns: TSqlColumnArray;
-var
-  I: Int;
-begin
-  SetLength(Result, Length(FColumns));
-  for I := 0 to High(FColumns) do
-    Result[I] := FColumns[I];
-end;
-
-procedure TSqlDirectRowSet.DoClose;
-var
-  Live: Boolean;
-begin
-  if FClosed then
-    Exit;
-  FClosed := True;
-  try
-    { A revoked guard means the parent already discarded the session:
-      there is nothing left to finish, so just detach. }
-    Live := True;
-    try
-      FGuard.Check();
-    except
-      on E: ESqlStateError do
-        Live := False;
-    end;
-    if Live and (not FFinished) then
-    begin
-      FFinished := True;
-      FCursor.Finish(FOp);
-    end
-    else
-      FFinished := True;
-  finally
-    ReleaseParent();
-  end;
-end;
-
-function TSqlDirectRowSet.GetEnumerator: TSqlRowEnumerator;
-begin
-  if FClosed then
-    raise ESqlStateError.Create('Row set is closed', 'blaise-sql',
-      'enumerate', '', 0, sdUsable);
-  if FIssued then
-    raise ESqlStateError.Create('Row set is single-use', 'blaise-sql',
-      'enumerate', '', 0, sdUsable);
-  FIssued := True;
-  Result := TSqlDirectRowEnumerator.Create(Self);
-end;
-
-function TSqlDirectRowSet.ColumnCount: Int;
-begin
-  Result := Length(FColumns);
-end;
-
-function TSqlDirectRowSet.Column(AIndex: Int): TSqlColumn;
-begin
-  if (AIndex < 0) or (AIndex >= Length(FColumns)) then
-    raise ESqlStateError.Create(
-      'Column index out of range: ' + IntToStr(AIndex), 'blaise-sql',
-      'column', '', 0, sdUsable);
-  Result := FColumns[AIndex];
-end;
-
-function TSqlDirectRowSet.FetchNext(out ARow: TSqlRow): Boolean;
-var
-  I: Int;
-  Vals: array of TSqlValue;
-begin
-  ARow := nil;
-  if FClosed then
-    raise ESqlStateError.Create('Row set is closed', 'blaise-sql',
-      'fetch', '', 0, sdUsable);
-  FGuard.Check();
-  if FFinished then
-  begin
-    Result := False;
-    Exit;
-  end;
-  if not FCursor.Fetch(FOp) then
-  begin
-    FFinished := True;
-    try
-      FCursor.Finish(FOp);
-    finally
-      ReleaseParent();
-    end;
-    Result := False;
-    Exit;
-  end;
-  SetLength(Vals, Length(FColumns));
-  for I := 0 to High(Vals) do
-    Vals[I] := FCursor.Value(I);
-  ARow := TSqlDirectRow.Create(FColumns, Vals);
-  Result := True;
-end;
-
-{ TSqlDirectRowEnumerator }
-
-constructor TSqlDirectRowEnumerator.Create(ASet: TSqlDirectRowSet);
-begin
-  inherited Create();
-  FSet := ASet;
-  FRow := nil;
-end;
-
-function TSqlDirectRowEnumerator.MoveNext: Boolean;
-var
-  Next: TSqlRow;
-begin
-  if FSet.FetchNext(Next) then
-  begin
-    FRow := Next;
-    Result := True;
-    Exit;
-  end;
-  Result := False;
-end;
-
-function TSqlDirectRowEnumerator.GetCurrent: TSqlRow;
-begin
-  if FRow = nil then
-    raise ESqlStateError.Create(
-      'Row enumerator is not positioned on a row', 'blaise-sql',
-      'current', '', 0, sdUsable);
-  Result := FRow;
 end;
 
 end.
