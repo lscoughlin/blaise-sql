@@ -1,0 +1,71 @@
+= POST-O1 probe: observed contract and external derived observer
+:toc:
+
+Card POST-O1 owns `src/main/pascal/sql.observability.pas` (contract
+revision 1) and its same-named test suite `src/test/pascal/sql.o1.tests.pas`.
+This directory holds the runnable external proof: a clean application
+built only against the installed package that subclasses the installed
+`TSqlObserver` and exercises both observed factories.
+
+== Contents
+
+* `observed_consumer/` — clean application over installed `blaise-sql`
+  only. Derives `TExternalObserver` from the installed `TSqlObserver`,
+  drives the isolated dispatch helper (`TSqlObservedScope`) through
+  that subclass, and runs the observed direct + pooled factories over
+  a minimal in-probe fake (`o1fake.pas`, mirroring the POST-O0 probe
+  fake). Prints deterministic `P1 observed` lines ending in
+  `P1 observed done failed=0`.
+* `run_o1.sh` — gates (`pasbuild test --no-incremental`, both
+  profiles), install, and the consumer in both profiles. Expects the
+  coordinator's suite registration (`Sql.O1.Tests` in `Test.Registry`,
+  owned by POST-O6) for the gate counts; the consumer half needs no
+  registration.
+
+== Running it (remote builder)
+
+[source,sh]
+----
+ssh lscoughlin@liam-rzbox.local
+cd ~/sql-jobs/POST-O1/blaise-sql
+PB=/home/lscoughlin/conc/tools/pasbuild \
+BLAISE=/home/lscoughlin/blaise/compiler/target/blaise \
+bash probe/POST-O1/run_o1.sh
+----
+
+== Contract revision and fixture API for the parallel cards
+
+* `SqlObservabilityContractRevision()` returns `1`. Assert it in
+  every parallel suite so a contract drift fails fast.
+* Records, `TSqlObserverState`, `TSqlObserver` (default start returns
+  `nil`, others no-op), `SqlConnectObserved` / `SqlCreateObservedPool`
+  (both require a non-nil observer, retained through ARC).
+* `TSqlObservedPool` derives from `TSqlCommands` and forwards the
+  public options, acquisition, diagnostics, close and drain surface.
+  Direct callers receive the existing `TSqlConnection` type.
+* Dispatch helper: `SqlObservationStart`, `SqlOkResult`,
+  `SqlUnknownResult`, `SqlErrorResult`, `SqlBoundedErrorType`,
+  `SqlValidatedSqlState`, `SqlEmitStart` / `SqlEmitFinish` /
+  `SqlEmitCursor` / `SqlEmitPoolState` (all exception-isolated) and
+  `TSqlObservedScope` (exactly-once completion; an unfinished scope
+  auto-completes with an unknown outcome on destruction).
+* Fixtures: `TSqlRecordingObserver` (counts, last payloads,
+  start/finish state pairing, optional nil-state mode, `Clear`) and
+  `TSqlThrowingObserver` (raises from every callback).
+* Overload-group rule: `CreateCommandSet` resolves only through the
+  base static type (`AsCommands` idiom in the suites and the
+  consumer); external subclasses must not redeclare that group until
+  the toolchain defect is fixed (`TSqlObserver` virtuals are not a
+  group and subclass cleanly).
+
+== Staged wiring (owned by later cards, not this one)
+
+* POST-O2 adds event emission to the observed direct connection and
+  owns the shared observed cursor handoff in `Sql.Observability`.
+* POST-O3 adds pool state snapshots, checkout inheritance and the
+  pooled-query path on top of the O2 handoff.
+* POST-O4 owns the observed command-set factory in
+  `Sql.Observability`; the overrides already route through the base
+  receiver so no ordinary unit changes.
+* POST-O5 reuses the recording/throwing fixtures for the adapter
+  examples and the ordinary-path comparison.
