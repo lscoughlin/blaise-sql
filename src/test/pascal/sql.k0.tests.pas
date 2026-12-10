@@ -147,8 +147,8 @@ type
     procedure DoClose; override;
     procedure Add(const AStatement: TSqlStatement); overload; override;
     procedure Add(const ABatch: TBatchStatement); overload; override;
-    function Exec: TSqlCommandResults; overload; override;
-    function Exec(const AOp: TSqlOperation): TSqlCommandResults; overload;
+    function Exec: TSqlCommandResultArray; overload; override;
+    function Exec(const AOp: TSqlOperation): TSqlCommandResultArray; overload;
       override;
   end;
 
@@ -628,16 +628,16 @@ begin
   AddCount := AddCount + 1;
 end;
 
-function TK0CommandSet.Exec: TSqlCommandResults;
+function TK0CommandSet.Exec: TSqlCommandResultArray;
 begin
   ExecCount := ExecCount + 1;
-  Result := TSqlCommandResults.Create();
+  SetLength(Result, 0);
 end;
 
-function TK0CommandSet.Exec(const AOp: TSqlOperation): TSqlCommandResults;
+function TK0CommandSet.Exec(const AOp: TSqlOperation): TSqlCommandResultArray;
 begin
   ExecCount := ExecCount + 1;
-  Result := TSqlCommandResults.Create();
+  SetLength(Result, 0);
 end;
 
 { TK0Transaction }
@@ -1019,7 +1019,7 @@ procedure TK0ContractTests.TestBatchHookDefaultsToScalarFallback;
 var
   S: TK0Session;
   Entries: array of TSqlBoundCommand;
-  Res: TSqlCommandResults;
+  Res: TSqlCommandResultArray;
 begin
   S := TK0Session.Create();
   SetLength(Entries, 0);
@@ -1035,7 +1035,7 @@ var
   Stmt: TSqlStatement;
   Batch: TBatchStatement;
   Cmds: TSqlCommandSet;
-  Res: TSqlCommandResults;
+  Res: TSqlCommandResultArray;
 begin
   Conn := TK0Connection.Create(ColonPrefix);
   { Overloaded virtuals resolve through base-typed receivers only: a call
@@ -1054,8 +1054,7 @@ begin
   Cmds.Add(Batch);
   AssertEquals('both adds recorded', 2, TK0CommandSet(Cmds).AddCount);
   Res := Cmds.Exec();
-  AssertTrue('exec returns a list', Res is TSqlCommandResults);
-  AssertEquals('empty set maps to empty list', 0, Res.Count);
+  AssertEquals('empty set maps to empty array', 0, Length(Res));
   Cmds := DB.CreateCommandSet('ship_order');
   AssertTrue('named set factory works', Cmds is TSqlCommandSet);
   Cmds := DB.CreateCommandSet('ship_order', SqlNoDeadline());
@@ -1185,17 +1184,17 @@ end;
 
 procedure TK0ContractTests.TestCommandResultsList;
 var
-  Res: TSqlCommandResults;
+  Res: TSqlCommandResultArray;
   R: TSqlCommandResult;
 begin
-  Res := TSqlCommandResults.Create();
+  SetLength(Res, 0);
   R.HasRowsAffected := True;
   R.RowsAffected := 1;
-  Res.Add(R);
+  SqlAppendCommandResult(Res, R);
   R.HasRowsAffected := False;
   R.RowsAffected := 0;
-  Res.Add(R);
-  AssertEquals('one entry per add', 2, Res.Count);
+  SqlAppendCommandResult(Res, R);
+  AssertEquals('one entry per add', 2, Length(Res));
   AssertTrue('first result known', Res[0].HasRowsAffected);
   AssertEquals('first count', Int64(1), Res[0].RowsAffected);
   AssertTrue('unknown count is distinct from zero',

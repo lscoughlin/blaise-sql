@@ -43,6 +43,7 @@ type
   TS1BindingTests = class(TTestCase)
   published
     procedure TestNamedScalarBinds;
+    procedure TestPositionalUuidBind;
     procedure TestPositionalAndRepeatedMarkers;
     procedure TestOrderLatestWins;
     procedure TestBindValidation;
@@ -255,6 +256,63 @@ begin
     AssertTrue('pattern sent', S.LastBindPattern = ColonPrefix);
     Obj.Free();
     Doc.Free();
+  finally
+    CloseDirect(Fake, DB);
+  end;
+end;
+
+procedure TS1BindingTests.TestPositionalUuidBind;
+var
+  Fake: TSqlFakeConnector;
+  DB: TSqlConnection;
+  Stmt: TSqlStatement;
+  Batch: TBatchStatement;
+  S: TSqlFakeSession;
+  Snap: TSqlStatementSnapshot;
+  U, Back: TUuid;
+  Markers: TStringArray;
+  Entries: array of TSqlBinding;
+  Ordered: TSqlValueArray;
+  Raised: Int;
+begin
+  OpenDirect(Fake, DB);
+  try
+    U := TUuid.Parse('123e4567-e89b-12d3-a456-426614174000');
+    Stmt := DB.Prepare('select :u, :u');
+    Stmt.Bind(0, U);
+    Stmt.Exec();
+    S := Fake.LastSession();
+    AssertEquals('one positional bind submitted', 1,
+      Length(S.LastBindings));
+    AssertTrue('bind is positional', S.LastBindings[0].IsPositional);
+    AssertEquals('bind position', 0, S.LastBindings[0].Position);
+    AssertTrue('uuid kind', S.LastBindings[0].Value.SqlKind = skUuid);
+    AssertTrue('uuid reads back',
+      S.LastBindings[0].Value.ReadUuid(Back));
+    AssertEquals('uuid round trips', U.ToString(), Back.ToString());
+    Markers := SqlLexMarkers('select :u', ColonPrefix);
+    SetLength(Entries, 1);
+    Entries[0] := S.LastBindings[0];
+    Ordered := SqlOrderBinds(Markers, Entries);
+    AssertEquals('one ordered slot', 1, Length(Ordered));
+    AssertTrue('ordered uuid reads', Ordered[0].ReadUuid(Back));
+    AssertEquals('ordered uuid kept', U.ToString(), Back.ToString());
+    Raised := 0;
+    try
+      Stmt.Bind(-1, U);
+    except
+      on E: ESqlBindingError do
+        Raised := Raised + 1;
+    end;
+    AssertEquals('negative position rejected', 1, Raised);
+    Batch := DB.PrepareBatch('select :u');
+    Batch.Bind(0, U);
+    Batch.AddBatch();
+    AssertEquals('batch entry queued', 1, Batch.QueuedCount());
+    Snap := Batch.QueuedEntry(0);
+    AssertTrue('batch uuid reads',
+      Snap.Bindings[0].Value.ReadUuid(Back));
+    AssertEquals('batch uuid kept', U.ToString(), Back.ToString());
   finally
     CloseDirect(Fake, DB);
   end;

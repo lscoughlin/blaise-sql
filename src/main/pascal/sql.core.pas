@@ -178,7 +178,7 @@ function SqlBindEntry(ASession: TSqlDriverSession;
   carries neither); EFiberCancelled propagates untouched. }
 function SqlRunBatchEntries(ASession: TSqlDriverSession;
   const ABound: array of TSqlBoundCommand;
-  const AOp: TSqlOperation): TSqlCommandResults;
+  const AOp: TSqlOperation): TSqlCommandResultArray;
 
 { Record the dispatch context on a SQL error without touching its
   message or class: the zero-based command index for a command-set
@@ -874,14 +874,14 @@ end;
 
 function SqlRunBatchEntries(ASession: TSqlDriverSession;
   const ABound: array of TSqlBoundCommand;
-  const AOp: TSqlOperation): TSqlCommandResults;
+  const AOp: TSqlOperation): TSqlCommandResultArray;
 var
-  Results: TSqlCommandResults;
-  Batched: TSqlCommandResults;
+  Results: TSqlCommandResultArray;
+  Batched: TSqlCommandResultArray;
   I: Int;
   UsedDriverPath: Boolean;
 begin
-  Result := TSqlCommandResults.Create();
+  SetLength(Result, 0);
   if Length(ABound) = 0 then
     Exit;
   { The optional driver path runs the whole batch itself. A failure
@@ -895,27 +895,23 @@ begin
   except
     on E: Exception do
     begin
-      Result.Free();
       raise;
     end;
   end;
   if UsedDriverPath then
   begin
     try
-      if (Batched = nil) or (Batched.Count <> Length(ABound)) then
+      if (Batched = nil) or (Length(Batched) <> Length(ABound)) then
         raise ESqlBindingError.Create(
           'Driver batch hook accepted ' + IntToStr(Length(ABound)) +
           ' entries but did not return one result per entry',
           'blaise-sql', 'batch', '', 0, sdUsable);
-      for I := 0 to Batched.Count - 1 do
-        Result.Add(Batched[I]);
-      Batched.Free();
+      for I := 0 to Length(Batched) - 1 do
+        SqlAppendCommandResult(Result, Batched[I]);
     except
       on E: Exception do
       begin
         if Batched <> nil then
-          Batched.Free();
-        Result.Free();
         raise;
       end;
     end;
@@ -925,17 +921,15 @@ begin
   while I <= High(ABound) do
   begin
     try
-      Result.Add(ASession.Exec(ABound[I], AOp));
+      SqlAppendCommandResult(Result, ASession.Exec(ABound[I], AOp));
     except
       on E: EFiberCancelled do
       begin
-        Result.Free();
         raise;
       end;
       on E: Exception do
       begin
         SqlNoteBatchFailure(E, I, I);
-        Result.Free();
         raise;
       end;
     end;

@@ -188,14 +188,14 @@ type
     FTx: TSqlPooledTransaction;
     procedure CheckTxUsable(const AOperation: string);
     function RunEntries(const AEntries: TSqlStatementSnapshotArray;
-      const AOp: TSqlOperation): TSqlCommandResults;
-    function RunOp(const AOp: TSqlOperation): TSqlCommandResults;
+      const AOp: TSqlOperation): TSqlCommandResultArray;
+    function RunOp(const AOp: TSqlOperation): TSqlCommandResultArray;
   public
     constructor Create(AConn: TSqlPooledConnection;
       ATx: TSqlPooledTransaction; AOwner: TSqlOwner;
       const ASql: string; APattern: TSqlNamedVariablePattern);
-    function Exec: TSqlCommandResults; overload; override;
-    function Exec(const AOp: TSqlOperation): TSqlCommandResults; overload;
+    function Exec: TSqlCommandResultArray; overload; override;
+    function Exec(const AOp: TSqlOperation): TSqlCommandResultArray; overload;
       override;
   end;
 
@@ -222,13 +222,13 @@ type
   private
     FPool: TSqlPool;
     function RunEntries(const AEntries: TSqlStatementSnapshotArray;
-      const AOp: TSqlOperation): TSqlCommandResults;
-    function RunOp(const AOp: TSqlOperation): TSqlCommandResults;
+      const AOp: TSqlOperation): TSqlCommandResultArray;
+    function RunOp(const AOp: TSqlOperation): TSqlCommandResultArray;
   public
     constructor Create(APool: TSqlPool; const ASql: string;
       APattern: TSqlNamedVariablePattern);
-    function Exec: TSqlCommandResults; overload; override;
-    function Exec(const AOp: TSqlOperation): TSqlCommandResults; overload;
+    function Exec: TSqlCommandResultArray; overload; override;
+    function Exec(const AOp: TSqlOperation): TSqlCommandResultArray; overload;
       override;
   end;
 
@@ -1524,7 +1524,7 @@ end;
 
 function TSqlPooledConnBatch.RunEntries(
   const AEntries: TSqlStatementSnapshotArray;
-  const AOp: TSqlOperation): TSqlCommandResults;
+  const AOp: TSqlOperation): TSqlCommandResultArray;
 var
   Bound: array of TSqlBoundCommand;
   I: Int;
@@ -1557,19 +1557,19 @@ begin
   end;
 end;
 
-function TSqlPooledConnBatch.Exec: TSqlCommandResults;
+function TSqlPooledConnBatch.Exec: TSqlCommandResultArray;
 begin
   Result := RunOp(SqlNoDeadline());
 end;
 
 function TSqlPooledConnBatch.Exec(
-  const AOp: TSqlOperation): TSqlCommandResults;
+  const AOp: TSqlOperation): TSqlCommandResultArray;
 begin
   Result := RunOp(AOp);
 end;
 
 function TSqlPooledConnBatch.RunOp(
-  const AOp: TSqlOperation): TSqlCommandResults;
+  const AOp: TSqlOperation): TSqlCommandResultArray;
 var
   Entries: TSqlStatementSnapshotArray;
   I: Int;
@@ -1667,7 +1667,7 @@ end;
 
 function TSqlPoolBatch.RunEntries(
   const AEntries: TSqlStatementSnapshotArray;
-  const AOp: TSqlOperation): TSqlCommandResults;
+  const AOp: TSqlOperation): TSqlCommandResultArray;
 var
   Conn: TSqlPooledConnection;
   Bound: array of TSqlBoundCommand;
@@ -1678,7 +1678,7 @@ begin
     checkout is even acquired. }
   if Length(AEntries) = 0 then
   begin
-    Result := TSqlCommandResults.Create();
+    SetLength(Result, 0);
     Exit;
   end;
   Conn := TSqlPooledConnection.Create(FPool,
@@ -1702,19 +1702,19 @@ begin
   end;
 end;
 
-function TSqlPoolBatch.Exec: TSqlCommandResults;
+function TSqlPoolBatch.Exec: TSqlCommandResultArray;
 begin
   Result := RunOp(SqlNoDeadline());
 end;
 
 function TSqlPoolBatch.Exec(
-  const AOp: TSqlOperation): TSqlCommandResults;
+  const AOp: TSqlOperation): TSqlCommandResultArray;
 begin
   Result := RunOp(AOp);
 end;
 
 function TSqlPoolBatch.RunOp(
-  const AOp: TSqlOperation): TSqlCommandResults;
+  const AOp: TSqlOperation): TSqlCommandResultArray;
 var
   Entries: TSqlStatementSnapshotArray;
   I: Int;

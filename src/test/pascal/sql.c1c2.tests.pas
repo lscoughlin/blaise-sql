@@ -125,7 +125,7 @@ var
   Fake: TSqlFakeConnector;
   Pool: TSqlPool;
   Cmds: TSqlCommandSet;
-  Res: TSqlCommandResults;
+  Res: TSqlCommandResultArray;
   Raised: Boolean;
 begin
   Fake := TSqlFakeConnector.Create(nil);
@@ -135,9 +135,8 @@ begin
     AssertTrue('outcome starts pending', Cmds.Outcome = scoPending);
     Res := Cmds.Exec();
     try
-      AssertEquals('empty set maps to empty list', 0, Res.Count);
+      AssertEquals('empty set maps to empty list', 0, Length(Res));
     finally
-      Res.Free();
     end;
     AssertTrue('empty owned set not committed',
       Cmds.Outcome = scoNotCommitted);
@@ -145,7 +144,6 @@ begin
     Raised := False;
     try
       Res := Cmds.Exec();
-      Res.Free();
     except
       on E: ESqlStateError do
         Raised := True;
@@ -165,7 +163,7 @@ var
   DB: TSqlConnection;
   Cmds: TSqlCommandSet;
   Stmt: TSqlStatement;
-  Res: TSqlCommandResults;
+  Res: TSqlCommandResultArray;
   Rejected: Int;
 begin
   OpenDirect(Fake, DB);
@@ -174,7 +172,6 @@ begin
     Stmt := UpdateStmt(DB, 1);
     Cmds.Add(Stmt);
     Res := Cmds.Exec();
-    Res.Free();
     Rejected := 0;
     try
       Cmds.Add(UpdateStmt(DB, 2));
@@ -184,7 +181,6 @@ begin
     end;
     try
       Res := Cmds.Exec();
-      Res.Free();
     except
       on E: ESqlStateError do
         Rejected := Rejected + 1;
@@ -245,7 +241,7 @@ begin
     Cmds.Add(Bad);
     Raised := False;
     try
-      Cmds.Exec().Free();
+      Cmds.Exec();
     except
       on E: ESqlBindingError do
         Raised := True;
@@ -302,7 +298,7 @@ var
   Fake: TSqlFakeConnector;
   Pool: TSqlPool;
   Cmds: TSqlCommandSet;
-  Res: TSqlCommandResults;
+  Res: TSqlCommandResultArray;
 begin
   Fake := TSqlFakeConnector.Create(nil);
   Pool := PoolOfSize(Fake, 2);
@@ -312,11 +308,10 @@ begin
     Cmds.Add(UpdateStmt(Pool, 2));
     Res := Cmds.Exec();
     try
-      AssertEquals('two results in addition order', 2, Res.Count);
+      AssertEquals('two results in addition order', 2, Length(Res));
       AssertTrue('first known', Res[0].HasRowsAffected);
       AssertTrue('second known', Res[1].HasRowsAffected);
     finally
-      Res.Free();
     end;
     AssertTrue('set committed', Cmds.Outcome = scoCommitted);
     AssertEquals('one acquire', 1, Fake.KindCount(fckOpen));
@@ -339,7 +334,7 @@ var
   Pool: TSqlPool;
   Conn: TSqlConnection;
   Cmds: TSqlCommandSet;
-  Res: TSqlCommandResults;
+  Res: TSqlCommandResultArray;
   S: TSqlFakeSession;
   Raised: Boolean;
 begin
@@ -356,7 +351,6 @@ begin
       Raised := False;
       try
         Res := Cmds.Exec();
-        Res.Free();
       except
         on E: ESqlError do
         begin
@@ -389,7 +383,7 @@ var
   Fake: TSqlFakeConnector;
   DB: TSqlConnection;
   Cmds: TSqlCommandSet;
-  Res: TSqlCommandResults;
+  Res: TSqlCommandResultArray;
   S: TSqlFakeSession;
   Batch: TBatchStatement;
 begin
@@ -403,13 +397,12 @@ begin
     Cmds.Add(Batch);
     Res := Cmds.Exec();
     try
-      AssertEquals('one result per Add', 2, Res.Count);
+      AssertEquals('one result per Add', 2, Length(Res));
       AssertTrue('single known', Res[0].HasRowsAffected);
       AssertTrue('folded known', Res[1].HasRowsAffected);
       AssertEquals('folded sum', Int64(2 + 2),
         Res[1].RowsAffected);
     finally
-      Res.Free();
     end;
     AssertTrue('set committed', Cmds.Outcome = scoCommitted);
     Cmds.Free();
@@ -425,7 +418,7 @@ var
   Fake: TSqlFakeConnector;
   DB: TSqlConnection;
   Cmds: TSqlCommandSet;
-  Res: TSqlCommandResults;
+  Res: TSqlCommandResultArray;
   S: TSqlFakeSession;
   Raised: Boolean;
 begin
@@ -440,7 +433,6 @@ begin
     Raised := False;
     try
       Res := Cmds.Exec();
-      Res.Free();
     except
       on E: ESqlError do
       begin
@@ -464,8 +456,8 @@ var
   DB: TSqlConnection;
   Cmds: TSqlCommandSet;
   Batch: TBatchStatement;
-  Res: TSqlCommandResults;
-  SetRes: TSqlCommandResults;
+  Res: TSqlCommandResultArray;
+  SetRes: TSqlCommandResultArray;
 begin
   OpenDirect(Fake, DB);
   try
@@ -475,15 +467,13 @@ begin
     AssertEquals('source queue intact', 2, Batch.QueuedCount());
     SetRes := Cmds.Exec();
     try
-      AssertEquals('set ran the captured batch', 1, SetRes.Count);
+      AssertEquals('set ran the captured batch', 1, Length(SetRes));
     finally
-      SetRes.Free();
     end;
     Res := Batch.Exec();
     try
-      AssertEquals('source still runs independently', 2, Res.Count);
+      AssertEquals('source still runs independently', 2, Length(Res));
     finally
-      Res.Free();
     end;
     Cmds.Free();
   finally
@@ -497,7 +487,7 @@ var
   Fake: TSqlFakeConnector;
   DB: TSqlConnection;
   Cmds: TSqlCommandSet;
-  Res: TSqlCommandResults;
+  Res: TSqlCommandResultArray;
   S: TSqlFakeSession;
 begin
   OpenDirect(Fake, DB);
@@ -510,12 +500,11 @@ begin
     Cmds.Add(UpdateStmt(DB, 3));
     Res := Cmds.Exec();
     try
-      AssertEquals('three adds three results', 3, Res.Count);
+      AssertEquals('three adds three results', 3, Length(Res));
       AssertEquals('first single', Int64(5), Res[0].RowsAffected);
       AssertEquals('folded batch', Int64(10), Res[1].RowsAffected);
       AssertEquals('last single', Int64(5), Res[2].RowsAffected);
     finally
-      Res.Free();
     end;
     Cmds.Free();
   finally
@@ -530,7 +519,7 @@ var
   DB: TSqlConnection;
   Tx: TSqlTransaction;
   Cmds: TSqlCommandSet;
-  Res: TSqlCommandResults;
+  Res: TSqlCommandResultArray;
 begin
   OpenDirect(Fake, DB);
   try
@@ -542,9 +531,8 @@ begin
       Cmds.Add(UpdateStmt(Tx, 2));
       Res := Cmds.Exec();
       try
-        AssertEquals('two joined results', 2, Res.Count);
+        AssertEquals('two joined results', 2, Length(Res));
       finally
-        Res.Free();
       end;
       AssertTrue('joined outcome is caller-owned',
         Cmds.Outcome = scoCallerOwned);
@@ -572,7 +560,7 @@ var
   DB: TSqlConnection;
   Tx: TSqlTransaction;
   Cmds: TSqlCommandSet;
-  Res: TSqlCommandResults;
+  Res: TSqlCommandResultArray;
   S: TSqlFakeSession;
   Raised: Boolean;
 begin
@@ -590,7 +578,6 @@ begin
       Raised := False;
       try
         Res := Cmds.Exec();
-        Res.Free();
       except
         on E: ESqlError do
         begin
@@ -645,7 +632,7 @@ begin
       Cmds.Add(Bad);
       Raised := False;
       try
-        Cmds.Exec().Free();
+        Cmds.Exec();
       except
         on E: ESqlBindingError do
           Raised := True;
@@ -674,7 +661,7 @@ var
   Pool: TSqlPool;
   Conn: TSqlConnection;
   Cmds: TSqlCommandSet;
-  Res: TSqlCommandResults;
+  Res: TSqlCommandResultArray;
   S: TSqlFakeSession;
   Raised: Boolean;
 begin
@@ -690,7 +677,6 @@ begin
       Raised := False;
       try
         Res := Cmds.Exec();
-        Res.Free();
       except
         on E: EFiberCancelled do
           Raised := True;
@@ -718,7 +704,7 @@ var
   DB: TSqlConnection;
   Tx: TSqlTransaction;
   Cmds: TSqlCommandSet;
-  Res: TSqlCommandResults;
+  Res: TSqlCommandResultArray;
   S: TSqlFakeSession;
   Raised: Boolean;
 begin
@@ -734,7 +720,6 @@ begin
       Raised := False;
       try
         Res := Cmds.Exec();
-        Res.Free();
       except
         on E: EFiberCancelled do
           Raised := True;
@@ -774,7 +759,7 @@ var
   Fake: TLoseAckConnector;
   Pool: TSqlPool;
   Cmds: TSqlCommandSet;
-  Res: TSqlCommandResults;
+  Res: TSqlCommandResultArray;
   Raised: Boolean;
 begin
   Fake := TLoseAckConnector.Create(nil);
@@ -785,7 +770,6 @@ begin
     Raised := False;
     try
       Res := Cmds.Exec();
-      Res.Free();
     except
       on E: ESqlUnknownOutcomeError do
         Raised := True;
@@ -815,7 +799,7 @@ var
   Pool: TSqlPool;
   Conn: TSqlConnection;
   Cmds: TSqlCommandSet;
-  Res: TSqlCommandResults;
+  Res: TSqlCommandResultArray;
   S: TSqlFakeSession;
   Raised: Boolean;
 begin
@@ -831,7 +815,6 @@ begin
       Raised := False;
       try
         Res := Cmds.Exec();
-        Res.Free();
       except
         on E: EFiberCancelled do
           Raised := True;
@@ -964,7 +947,7 @@ var
   Tx: TSqlTransaction;
   Cmds: TSqlCommandSet;
   Res: TSqlCommandResult;
-  SetRes: TSqlCommandResults;
+  SetRes: TSqlCommandResultArray;
   S: TSqlFakeSession;
   Raised: Boolean;
   SawSavepoint, SawRollbackTo, SawRelease, SawFullRollback: Boolean;
@@ -989,7 +972,6 @@ begin
         Raised := False;
         try
           SetRes := Cmds.Exec();
-          SetRes.Free();
         except
           on E: ESqlError do
             Raised := True;
@@ -1047,7 +1029,7 @@ var
   DB: TSqlConnection;
   Tx: TSqlTransaction;
   Cmds: TSqlCommandSet;
-  SetRes: TSqlCommandResults;
+  SetRes: TSqlCommandResultArray;
 begin
   OpenDirect(Fake, DB);
   try
@@ -1059,9 +1041,8 @@ begin
         Cmds.Add(UpdateStmt(Tx, 1));
         SetRes := Cmds.Exec();
         try
-          AssertEquals('one folded result', 1, SetRes.Count);
+          AssertEquals('one folded result', 1, Length(SetRes));
         finally
-          SetRes.Free();
         end;
         AssertTrue('joined outcome caller-owned',
           Cmds.Outcome = scoCallerOwned);
@@ -1152,7 +1133,7 @@ var
   DB: TSqlConnection;
   Tx: TSqlTransaction;
   Cmds: TSqlCommandSet;
-  SetRes: TSqlCommandResults;
+  SetRes: TSqlCommandResultArray;
 begin
   OpenDirect(Fake, DB);
   try
@@ -1164,9 +1145,8 @@ begin
         SetRes := Cmds.Exec();
         try
           AssertEquals('empty named set maps to empty', 0,
-            SetRes.Count);
+            Length(SetRes));
         finally
-          SetRes.Free();
         end;
         AssertTrue('joined outcome caller-owned',
           Cmds.Outcome = scoCallerOwned);
@@ -1233,7 +1213,7 @@ var
   DB: TSqlConnection;
   Tx: TSqlTransaction;
   Cmds: TSqlCommandSet;
-  SetRes: TSqlCommandResults;
+  SetRes: TSqlCommandResultArray;
 begin
   OpenDirect(Fake, DB);
   try
@@ -1242,14 +1222,12 @@ begin
     try
       Cmds := AsCommands(Tx).CreateCommandSet('ship_order');
       SetRes := Cmds.Exec();
-      SetRes.Free();
       Cmds.Free();
       Cmds := AsCommands(Tx).CreateCommandSet('ship_order');
       try
         AssertEquals('two savepoints established', 2,
           Fake.KindCount(fckSavepoint));
         SetRes := Cmds.Exec();
-        SetRes.Free();
       finally
         Cmds.Free();
       end;
@@ -1269,7 +1247,7 @@ var
   DB: TSqlConnection;
   Tx: TSqlTransaction;
   Cmds: TSqlCommandSet;
-  SetRes: TSqlCommandResults;
+  SetRes: TSqlCommandResultArray;
   Raised: Boolean;
 begin
   OpenDirect(Fake, DB);
@@ -1282,7 +1260,6 @@ begin
     Raised := False;
     try
       SetRes := Cmds.Exec();
-      SetRes.Free();
     except
       on E: ESqlStateError do
         Raised := True;
@@ -1304,7 +1281,7 @@ var
   DB: TSqlConnection;
   Tx: TSqlTransaction;
   Cmds: TSqlCommandSet;
-  SetRes: TSqlCommandResults;
+  SetRes: TSqlCommandResultArray;
   S: TSqlFakeSession;
   Raised: Boolean;
 begin
@@ -1324,7 +1301,6 @@ begin
         Raised := False;
         try
           SetRes := Cmds.Exec();
-          SetRes.Free();
         except
           on E: ESqlError do
           begin
@@ -1361,7 +1337,7 @@ var
   DB: TSqlConnection;
   Tx: TSqlTransaction;
   Cmds: TSqlCommandSet;
-  SetRes: TSqlCommandResults;
+  SetRes: TSqlCommandResultArray;
   S: TSqlFakeSession;
   Raised: Boolean;
 begin
@@ -1381,7 +1357,6 @@ begin
         Raised := False;
         try
           SetRes := Cmds.Exec();
-          SetRes.Free();
         except
           on E: ESqlSavepointReleaseError do
           begin
@@ -1414,7 +1389,7 @@ var
   DB: TSqlConnection;
   Tx: TSqlTransaction;
   Cmds: TSqlCommandSet;
-  SetRes: TSqlCommandResults;
+  SetRes: TSqlCommandResultArray;
   S: TSqlFakeSession;
   Res: TSqlCommandResult;
   Raised: Boolean;
@@ -1433,7 +1408,6 @@ begin
         Raised := False;
         try
           SetRes := Cmds.Exec();
-          SetRes.Free();
         except
           on E: ESqlError do
           begin
@@ -1470,7 +1444,7 @@ var
   Fake: TSqlFakeConnector;
   Pool: TSqlPool;
   Cmds: TSqlCommandSet;
-  SetRes: TSqlCommandResults;
+  SetRes: TSqlCommandResultArray;
 begin
   Fake := TSqlFakeConnector.Create(nil);
   Pool := PoolOfSize(Fake, 1);
@@ -1484,9 +1458,8 @@ begin
     Cmds.Add(UpdateStmt(Pool, 1));
     SetRes := Cmds.Exec();
     try
-      AssertEquals('one folded result', 1, SetRes.Count);
+      AssertEquals('one folded result', 1, Length(SetRes));
     finally
-      SetRes.Free();
     end;
     AssertTrue('named owned set committed',
       Cmds.Outcome = scoCommitted);
@@ -1509,7 +1482,7 @@ var
   Fake: TSqlFakeConnector;
   DB: TSqlConnection;
   Cmds: TSqlCommandSet;
-  SetRes: TSqlCommandResults;
+  SetRes: TSqlCommandResultArray;
 begin
   OpenDirect(Fake, DB);
   try
@@ -1518,9 +1491,8 @@ begin
     Cmds.Add(UpdateStmt(DB, 1));
     SetRes := Cmds.Exec();
     try
-      AssertEquals('one folded result', 1, SetRes.Count);
+      AssertEquals('one folded result', 1, Length(SetRes));
     finally
-      SetRes.Free();
     end;
     AssertTrue('named conn set committed',
       Cmds.Outcome = scoCommitted);
@@ -1538,7 +1510,7 @@ var
   Fake: TSqlFakeConnector;
   DB: TSqlConnection;
   Cmds: TSqlCommandSet;
-  SetRes: TSqlCommandResults;
+  SetRes: TSqlCommandResultArray;
 begin
   OpenDirect(Fake, DB);
   try
@@ -1547,9 +1519,8 @@ begin
     Cmds.Add(UpdateStmt(DB, 2));
     SetRes := Cmds.Exec();
     try
-      AssertEquals('two results', 2, SetRes.Count);
+      AssertEquals('two results', 2, Length(SetRes));
     finally
-      SetRes.Free();
     end;
     AssertEquals('one begin', 1, Fake.KindCount(fckBegin));
     AssertEquals('two writes', 2, Fake.KindCount(fckExec));
@@ -1610,7 +1581,7 @@ var
   Fake: TSqlFakeConnector;
   Pool: TSqlPool;
   Cmds: TSqlCommandSet;
-  SetRes: TSqlCommandResults;
+  SetRes: TSqlCommandResultArray;
   Op: TSqlOperation;
   Expected: Int64;
   S: TSqlFakeSession;
@@ -1629,9 +1600,8 @@ begin
         S.LastOp.DeadlineNs);
       SetRes := Cmds.Exec(Op);
       try
-        AssertEquals('exec ran', 1, SetRes.Count);
+        AssertEquals('exec ran', 1, Length(SetRes));
       finally
-        SetRes.Free();
       end;
       AssertTrue('exec saw the op', S.LastOpSeen);
       AssertEquals('exec keeps the remaining time', Expected,
@@ -1654,7 +1624,7 @@ var
   Tx: TSqlTransaction;
   Cmds: TSqlCommandSet;
   Res: TSqlCommandResult;
-  SetRes: TSqlCommandResults;
+  SetRes: TSqlCommandResultArray;
   S: TSqlFakeSession;
   Calls: TSqlFakeCallArray;
   DPos, FailPos: Int;
@@ -1682,7 +1652,6 @@ begin
         Raised := False;
         try
           SetRes := Cmds.Exec();
-          SetRes.Free();
         except
           on E: ESqlError do
             Raised := True;
@@ -1732,14 +1701,13 @@ var
   DB: TSqlConnection;
   Tx: TSqlTransaction;
   Cmds: TSqlCommandSet;
-  Res: TSqlCommandResults;
+  Res: TSqlCommandResultArray;
 begin
   OpenDirect(Fake, DB);
   try
     Cmds := AsCommands(DB).CreateCommandSet();
     Cmds.Add(UpdateStmt(DB, 1));
     Res := Cmds.Exec();
-    Res.Free();
     Cmds.Close();
     Cmds.Close();
     AssertTrue('committed kept after close',

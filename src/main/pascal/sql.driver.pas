@@ -90,7 +90,7 @@ type
       anything; partial driver execution is not negotiated. }
     function TryExecBatch(const AEntries: array of TSqlBoundCommand;
       const AOp: TSqlOperation;
-      out AResults: TSqlCommandResults): Boolean; virtual;
+      out AResults: TSqlCommandResultArray): Boolean; virtual;
   end;
 
   { One configured driver factory. Immutable and safe to share; explicit
@@ -129,7 +129,7 @@ end;
 
 function TSqlDriverSession.TryExecBatch(
   const AEntries: array of TSqlBoundCommand; const AOp: TSqlOperation;
-  out AResults: TSqlCommandResults): Boolean;
+  out AResults: TSqlCommandResultArray): Boolean;
 begin
   AResults := nil;
   Result := False;

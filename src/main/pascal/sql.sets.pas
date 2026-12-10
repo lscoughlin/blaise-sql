@@ -183,8 +183,8 @@ type
     function BindAllEntries(const AOp: TSqlOperation):
       TSqlBoundCommandArray;
     function DispatchBound(const ABound: array of TSqlBoundCommand;
-      const AOp: TSqlOperation): TSqlCommandResults;
-    function RunExec(const AOp: TSqlOperation): TSqlCommandResults;
+      const AOp: TSqlOperation): TSqlCommandResultArray;
+    function RunExec(const AOp: TSqlOperation): TSqlCommandResultArray;
   public
     constructor Create(ALease: TSqlSetLease; AOwner: TSqlOwner;
       const ASavepointName: string; const ADefaultOp: TSqlOperation);
@@ -193,8 +193,8 @@ type
     procedure DoClose; override;
     procedure Add(const AStatement: TSqlStatement); overload; override;
     procedure Add(const ABatch: TBatchStatement); overload; override;
-    function Exec: TSqlCommandResults; overload; override;
-    function Exec(const AOp: TSqlOperation): TSqlCommandResults;
+    function Exec: TSqlCommandResultArray; overload; override;
+    function Exec(const AOp: TSqlOperation): TSqlCommandResultArray;
       overload; override;
   end;
 
@@ -416,14 +416,14 @@ end;
 { Fold one captured batch into the single result for its Add: the
   sum of the per-entry counts when all are known, otherwise an
   unknown count (zero for an empty batch is known). }
-function FoldBatchResults(const AResults: TSqlCommandResults):
+function FoldBatchResults(const AResults: TSqlCommandResultArray):
   TSqlCommandResult;
 var
   I: Int;
 begin
   Result.HasRowsAffected := True;
   Result.RowsAffected := 0;
-  for I := 0 to AResults.Count - 1 do
+  for I := 0 to Length(AResults) - 1 do
   begin
     if not AResults[I].HasRowsAffected then
     begin
@@ -493,14 +493,14 @@ end;
   into the single position for that Add. }
 function TSqlCommandSetImpl.DispatchBound(
   const ABound: array of TSqlBoundCommand;
-  const AOp: TSqlOperation): TSqlCommandResults;
+  const AOp: TSqlOperation): TSqlCommandResultArray;
 var
   Session: TSqlDriverSession;
   Slice: array of TSqlBoundCommand;
-  Inner: TSqlCommandResults;
+  Inner: TSqlCommandResultArray;
   C, K, Need: Int;
 begin
-  Result := TSqlCommandResults.Create();
+  SetLength(Result, 0);
   Session := FLease.LeaseSession();
   Need := 0;
   for C := 0 to High(FEntries) do
@@ -513,21 +513,18 @@ begin
           Slice[K] := ABound[Need + K];
         Inner := SqlRunBatchEntries(Session, Slice, AOp);
         try
-          Result.Add(FoldBatchResults(Inner));
+          SqlAppendCommandResult(Result, FoldBatchResults(Inner));
         finally
-          Inner.Free();
         end;
         Need := Need + Length(FEntries[C].Batch);
       except
         on E: EFiberCancelled do
         begin
-          Result.Free();
           raise;
         end;
         on E: Exception do
         begin
           SqlNoteCommandFailure(E, C);
-          Result.Free();
           raise;
         end;
       end;
@@ -535,17 +532,15 @@ begin
     else
     begin
       try
-        Result.Add(Session.Exec(ABound[Need], AOp));
+        SqlAppendCommandResult(Result, Session.Exec(ABound[Need], AOp));
       except
         on E: EFiberCancelled do
         begin
-          Result.Free();
           raise;
         end;
         on E: Exception do
         begin
           SqlNoteCommandFailure(E, C);
-          Result.Free();
           raise;
         end;
       end;
@@ -561,7 +556,7 @@ end;
   leaves a caller transaction usable, while anything that reached
   the wire marks it rollback-required. }
 function TSqlCommandSetImpl.RunExec(
-  const AOp: TSqlOperation): TSqlCommandResults;
+  const AOp: TSqlOperation): TSqlCommandResultArray;
 var
   Owned: Boolean;
   Bound: TSqlBoundCommandArray;
@@ -578,7 +573,7 @@ begin
       finish it even when empty. }
     if (Length(FEntries) = 0) and (FSavepoint = '') then
     begin
-      Result := TSqlCommandResults.Create();
+      SetLength(Result, 0);
       if Owned then
         SetOutcome(scoNotCommitted)
       else
@@ -807,7 +802,7 @@ begin
   end;
 end;
 
-function TSqlCommandSetImpl.Exec: TSqlCommandResults;
+function TSqlCommandSetImpl.Exec: TSqlCommandResultArray;
 begin
   if FSealed then
     raise ESqlStateError.Create('Command set is sealed: Exec runs once',
@@ -817,7 +812,7 @@ begin
 end;
 
 function TSqlCommandSetImpl.Exec(
-  const AOp: TSqlOperation): TSqlCommandResults;
+  const AOp: TSqlOperation): TSqlCommandResultArray;
 begin
   if FSealed then
     raise ESqlStateError.Create('Command set is sealed: Exec runs once',
@@ -864,7 +859,6 @@ begin
           on R: Exception do
             SwallowException(R);
         end;
-        Result.Free();
         Result := nil;
         raise;
       end;

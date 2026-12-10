@@ -413,14 +413,14 @@ type
     FObserver: TSqlObserver;
     FTarget: TSqlObservationTarget;
     FSql: string;
-    function RunBatch(const AOp: TSqlOperation): TSqlCommandResults;
+    function RunBatch(const AOp: TSqlOperation): TSqlCommandResultArray;
   public
     constructor Create(ABatch: TBatchStatement; AObserver: TSqlObserver;
       const ATarget: TSqlObservationTarget; const ASql: string;
       APattern: TSqlNamedVariablePattern);
     destructor Destroy; override;
-    function Exec: TSqlCommandResults; overload; override;
-    function Exec(const AOp: TSqlOperation): TSqlCommandResults; overload;
+    function Exec: TSqlCommandResultArray; overload; override;
+    function Exec(const AOp: TSqlOperation): TSqlCommandResultArray; overload;
       override;
   end;
 
@@ -595,13 +595,13 @@ type
   private
     FPool: TSqlObservedPool;
     FOwner: TSqlOwner;
-    function RunCore(const AOp: TSqlOperation): TSqlCommandResults;
+    function RunCore(const AOp: TSqlOperation): TSqlCommandResultArray;
   public
     constructor Create(APool: TSqlObservedPool; const ASql: string;
       APattern: TSqlNamedVariablePattern);
     destructor Destroy; override;
-    function Exec: TSqlCommandResults; overload; override;
-    function Exec(const AOp: TSqlOperation): TSqlCommandResults; overload;
+    function Exec: TSqlCommandResultArray; overload; override;
+    function Exec(const AOp: TSqlOperation): TSqlCommandResultArray; overload;
       override;
   end;
 
@@ -642,14 +642,14 @@ type
     FCheckout: TSqlObservedPooledConnection;
     FTx: TSqlObservedPooledTransaction;
     FOwner: TSqlOwner;
-    function RunCore(const AOp: TSqlOperation): TSqlCommandResults;
+    function RunCore(const AOp: TSqlOperation): TSqlCommandResultArray;
   public
     constructor Create(ACheckout: TSqlObservedPooledConnection;
       ATx: TSqlObservedPooledTransaction; const ASql: string;
       APattern: TSqlNamedVariablePattern);
     destructor Destroy; override;
-    function Exec: TSqlCommandResults; overload; override;
-    function Exec(const AOp: TSqlOperation): TSqlCommandResults; overload;
+    function Exec: TSqlCommandResultArray; overload; override;
+    function Exec(const AOp: TSqlOperation): TSqlCommandResultArray; overload;
       override;
   end;
 
@@ -695,7 +695,7 @@ type
     FPoolName: string;
     FAdds: Int;
     function RunObserved(const AOp: TSqlOperation;
-      AHasOp: Boolean): TSqlCommandResults;
+      AHasOp: Boolean): TSqlCommandResultArray;
   public
     constructor Create(AInner: TSqlCommandSet;
       AObserver: TSqlObserver;
@@ -708,8 +708,8 @@ type
     procedure DoClose; override;
     procedure Add(const AStatement: TSqlStatement); overload; override;
     procedure Add(const ABatch: TBatchStatement); overload; override;
-    function Exec: TSqlCommandResults; overload; override;
-    function Exec(const AOp: TSqlOperation): TSqlCommandResults;
+    function Exec: TSqlCommandResultArray; overload; override;
+    function Exec(const AOp: TSqlOperation): TSqlCommandResultArray;
       overload; override;
     property WrappedSet: TSqlCommandSet read FInner;
     property PoolName: string read FPoolName;
@@ -2433,19 +2433,19 @@ begin
   inherited Destroy();
 end;
 
-function TSqlObservedPoolBatch.Exec: TSqlCommandResults;
+function TSqlObservedPoolBatch.Exec: TSqlCommandResultArray;
 begin
   Result := RunCore(SqlNoDeadline());
 end;
 
 function TSqlObservedPoolBatch.Exec(
-  const AOp: TSqlOperation): TSqlCommandResults;
+  const AOp: TSqlOperation): TSqlCommandResultArray;
 begin
   Result := RunCore(AOp);
 end;
 
 function TSqlObservedPoolBatch.RunCore(
-  const AOp: TSqlOperation): TSqlCommandResults;
+  const AOp: TSqlOperation): TSqlCommandResultArray;
 var
   Start: TSqlObservationStart;
   Scope: TSqlObservedScope;
@@ -2713,19 +2713,19 @@ begin
   inherited Destroy();
 end;
 
-function TSqlObservedCheckoutBatch.Exec: TSqlCommandResults;
+function TSqlObservedCheckoutBatch.Exec: TSqlCommandResultArray;
 begin
   Result := RunCore(SqlNoDeadline());
 end;
 
 function TSqlObservedCheckoutBatch.Exec(
-  const AOp: TSqlOperation): TSqlCommandResults;
+  const AOp: TSqlOperation): TSqlCommandResultArray;
 begin
   Result := RunCore(AOp);
 end;
 
 function TSqlObservedCheckoutBatch.RunCore(
-  const AOp: TSqlOperation): TSqlCommandResults;
+  const AOp: TSqlOperation): TSqlCommandResultArray;
 var
   Start: TSqlObservationStart;
   Scope: TSqlObservedScope;
@@ -2795,12 +2795,12 @@ end;
 
 { Sum the affected rows across the folded per-Add results; -1 when
   any position is unknown (including an empty unknown batch fold). }
-function SumObservedRows(const ARes: TSqlCommandResults): Int64;
+function SumObservedRows(const ARes: TSqlCommandResultArray): Int64;
 var
   I: Int;
 begin
   Result := 0;
-  for I := 0 to ARes.Count - 1 do
+  for I := 0 to Length(ARes) - 1 do
   begin
     if not ARes[I].HasRowsAffected then
     begin
@@ -2888,7 +2888,7 @@ end;
   EFiberCancelled, not an unknown-outcome error) is never reported
   as merely cancelled or not-committed. }
 function TSqlObservedCommandSet.RunObserved(
-  const AOp: TSqlOperation; AHasOp: Boolean): TSqlCommandResults;
+  const AOp: TSqlOperation; AHasOp: Boolean): TSqlCommandResultArray;
 var
   Start: TSqlObservationStart;
   Scope: TSqlObservedScope;
@@ -2932,13 +2932,13 @@ begin
   end;
 end;
 
-function TSqlObservedCommandSet.Exec: TSqlCommandResults;
+function TSqlObservedCommandSet.Exec: TSqlCommandResultArray;
 begin
   Result := RunObserved(SqlNoDeadline(), False);
 end;
 
 function TSqlObservedCommandSet.Exec(
-  const AOp: TSqlOperation): TSqlCommandResults;
+  const AOp: TSqlOperation): TSqlCommandResultArray;
 begin
   Result := RunObserved(AOp, True);
 end;
@@ -3729,7 +3729,7 @@ begin
 end;
 
 function TSqlObservedBatch.RunBatch(
-  const AOp: TSqlOperation): TSqlCommandResults;
+  const AOp: TSqlOperation): TSqlCommandResultArray;
 var
   Start: TSqlObservationStart;
   Scope: TSqlObservedScope;
@@ -3787,13 +3787,13 @@ begin
   end;
 end;
 
-function TSqlObservedBatch.Exec: TSqlCommandResults;
+function TSqlObservedBatch.Exec: TSqlCommandResultArray;
 begin
   Result := RunBatch(SqlNoDeadline());
 end;
 
 function TSqlObservedBatch.Exec(
-  const AOp: TSqlOperation): TSqlCommandResults;
+  const AOp: TSqlOperation): TSqlCommandResultArray;
 begin
   Result := RunBatch(AOp);
 end;

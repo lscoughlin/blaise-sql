@@ -196,7 +196,7 @@ type
     procedure Discard; override;
     function TryExecBatch(const AEntries: array of TSqlBoundCommand;
       const AOp: TSqlOperation;
-      out AResults: TSqlCommandResults): Boolean; override;
+      out AResults: TSqlCommandResultArray): Boolean; override;
   end;
 
   TSqlFakeCursor = class(TSqlDriverCursor)
@@ -550,7 +550,7 @@ end;
 function TSqlFakeSession.TryExecBatch(
   const AEntries: array of TSqlBoundCommand;
   const AOp: TSqlOperation;
-  out AResults: TSqlCommandResults): Boolean;
+  out AResults: TSqlCommandResultArray): Boolean;
 var
   I: Int;
   One: TSqlCommandResult;
@@ -562,12 +562,12 @@ begin
     Result := False;
     Exit;
   end;
-  AResults := TSqlCommandResults.Create();
+  SetLength(AResults, 0);
   for I := 0 to High(AEntries) do
   begin
     One.HasRowsAffected := not FUnknownCount;
     One.RowsAffected := FRowsAffected;
-    AResults.Add(One);
+    SqlAppendCommandResult(AResults, One);
   end;
   Result := True;
 end;

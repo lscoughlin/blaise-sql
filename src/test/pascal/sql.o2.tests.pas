@@ -996,7 +996,7 @@ var
   Obs: TSqlRecordingObserver;
   Conn: TSqlConnection;
   Batch: TBatchStatement;
-  Results: TSqlCommandResults;
+  Results: TSqlCommandResultArray;
   Start: TSqlObservationStart;
   Res: TSqlObservationResult;
 begin
@@ -1016,9 +1016,8 @@ begin
             Obs.StartCount());
           Results := Batch.Exec(SqlNoDeadline());
           try
-            AssertEquals('both entries run', 2, Results.Count);
+            AssertEquals('both entries run', 2, Length(Results));
           finally
-            Results.Free();
           end;
           AssertEquals('batch emits once', 1, Obs.FinishCount());
           Start := Obs.LastStart();
@@ -1052,7 +1051,7 @@ var
   Obs: TSqlRecordingObserver;
   Conn: TSqlConnection;
   Batch: TBatchStatement;
-  Results: TSqlCommandResults;
+  Results: TSqlCommandResultArray;
   Start: TSqlObservationStart;
 begin
   Fake := TSqlFakeConnector.Create(nil);
@@ -1070,9 +1069,8 @@ begin
           Batch.AddBatch();
           Results := Batch.Exec(SqlNoDeadline());
           try
-            AssertEquals('both entries run', 2, Results.Count);
+            AssertEquals('both entries run', 2, Length(Results));
           finally
-            Results.Free();
           end;
           AssertEquals('native batch emits once', 1,
             Obs.FinishCount());

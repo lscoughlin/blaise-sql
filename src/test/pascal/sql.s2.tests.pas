@@ -83,12 +83,12 @@ begin
 end;
 
 function ExecResultsToCounts(
-  const AResults: TSqlCommandResults): string;
+  const AResults: TSqlCommandResultArray): string;
 var
   I: Int;
 begin
   Result := '';
-  for I := 0 to AResults.Count - 1 do
+  for I := 0 to Length(AResults) - 1 do
   begin
     if I > 0 then
       Result := Result + ',';
@@ -229,7 +229,7 @@ var
   Fake: TSqlFakeConnector;
   DB: TSqlConnection;
   Batch: TBatchStatement;
-  Res: TSqlCommandResults;
+  Res: TSqlCommandResultArray;
 begin
   OpenDirect(Fake, DB);
   try
@@ -237,9 +237,8 @@ begin
     Res := Batch.Exec();
     try
       AssertEquals('first empty exec returns no results', 0,
-        Res.Count);
+        Length(Res));
     finally
-      Res.Free();
     end;
     AssertEquals('no binds on empty batch', 0,
       Fake.KindCount(fckBind));
@@ -251,15 +250,13 @@ begin
     Batch.AddBatch();
     Res := Batch.Exec();
     try
-      AssertEquals('one result after queueing', 1, Res.Count);
+      AssertEquals('one result after queueing', 1, Length(Res));
     finally
-      Res.Free();
     end;
     Res := Batch.Exec();
     try
-      AssertEquals('empty again after consumption', 0, Res.Count);
+      AssertEquals('empty again after consumption', 0, Length(Res));
     finally
-      Res.Free();
     end;
     AssertEquals('only the queued entry executed', 1,
       Fake.KindCount(fckExec));
@@ -275,7 +272,7 @@ var
   Fake: TSqlFakeConnector;
   DB: TSqlConnection;
   Batch: TBatchStatement;
-  Res: TSqlCommandResults;
+  Res: TSqlCommandResultArray;
   Raised: Boolean;
 begin
   OpenDirect(Fake, DB);
@@ -287,7 +284,6 @@ begin
     Raised := False;
     try
       Res := Batch.Exec();
-      Res.Free();
     except
       on E: ESqlBindingError do
         Raised := True;
@@ -302,9 +298,8 @@ begin
     Batch.AddBatch();
     Res := Batch.Exec();
     try
-      AssertEquals('both entries run after AddBatch', 2, Res.Count);
+      AssertEquals('both entries run after AddBatch', 2, Length(Res));
     finally
-      Res.Free();
     end;
   finally
     CloseDirect(Fake, DB);
@@ -318,7 +313,7 @@ var
   Fake: TSqlFakeConnector;
   DB: TSqlConnection;
   Batch: TBatchStatement;
-  Res: TSqlCommandResults;
+  Res: TSqlCommandResultArray;
   Raised: Boolean;
 begin
   OpenDirect(Fake, DB);
@@ -335,7 +330,6 @@ begin
     Raised := False;
     try
       Res := Batch.Exec();
-      Res.Free();
     except
       on E: ESqlBindingError do
         Raised := True;
@@ -359,7 +353,7 @@ var
   DB: TSqlConnection;
   S: TSqlFakeSession;
   Batch: TBatchStatement;
-  Res: TSqlCommandResults;
+  Res: TSqlCommandResultArray;
 begin
   OpenDirect(Fake, DB);
   try
@@ -377,7 +371,6 @@ begin
       AssertEquals('three results in order', '3,3,3',
         ExecResultsToCounts(Res));
     finally
-      Res.Free();
     end;
     AssertEquals('driver hook consulted once', 1,
       Fake.KindCount(fckTryBatch));
@@ -395,7 +388,7 @@ var
   DB: TSqlConnection;
   S: TSqlFakeSession;
   Batch: TBatchStatement;
-  Res: TSqlCommandResults;
+  Res: TSqlCommandResultArray;
 begin
   OpenDirect(Fake, DB);
   try
@@ -412,7 +405,6 @@ begin
       AssertEquals('driver results in order', '2,2',
         ExecResultsToCounts(Res));
     finally
-      Res.Free();
     end;
     AssertEquals('driver hook ran once', 1,
       Fake.KindCount(fckTryBatch));
@@ -432,7 +424,7 @@ var
   DB: TSqlConnection;
   S: TSqlFakeSession;
   Batch: TBatchStatement;
-  Res: TSqlCommandResults;
+  Res: TSqlCommandResultArray;
 begin
   OpenDirect(Fake, DB);
   try
@@ -441,9 +433,8 @@ begin
     Batch := DB.PrepareBatch('update t set a = :a');
     Res := Batch.Exec();
     try
-      AssertEquals('empty stays empty', 0, Res.Count);
+      AssertEquals('empty stays empty', 0, Length(Res));
     finally
-      Res.Free();
     end;
     AssertEquals('hook skipped when empty', 0,
       Fake.KindCount(fckTryBatch));
@@ -460,7 +451,7 @@ var
   DB: TSqlConnection;
   S: TSqlFakeSession;
   Batch: TBatchStatement;
-  Res: TSqlCommandResults;
+  Res: TSqlCommandResultArray;
   Raised: Boolean;
 begin
   OpenDirect(Fake, DB);
@@ -474,7 +465,6 @@ begin
     Raised := False;
     try
       Res := Batch.Exec();
-      Res.Free();
     except
       on E: ESqlError do
       begin
@@ -490,9 +480,8 @@ begin
       Batch.QueuedCount());
     Res := Batch.Exec();
     try
-      AssertEquals('no replay of consumed queue', 0, Res.Count);
+      AssertEquals('no replay of consumed queue', 0, Length(Res));
     finally
-      Res.Free();
     end;
     AssertEquals('still two sends after empty retry', 2,
       Fake.KindCount(fckExec));
@@ -509,7 +498,7 @@ var
   DB: TSqlConnection;
   S: TSqlFakeSession;
   Batch: TBatchStatement;
-  Res: TSqlCommandResults;
+  Res: TSqlCommandResultArray;
   Raised: Boolean;
 begin
   OpenDirect(Fake, DB);
@@ -522,7 +511,6 @@ begin
     Raised := False;
     try
       Res := Batch.Exec();
-      Res.Free();
     except
       on E: EFiberCancelled do
         Raised := True;
@@ -532,9 +520,8 @@ begin
       Batch.QueuedCount());
     Res := Batch.Exec();
     try
-      AssertEquals('no replay after cancel', 0, Res.Count);
+      AssertEquals('no replay after cancel', 0, Length(Res));
     finally
-      Res.Free();
     end;
     AssertEquals('no further sends after cancel', 2,
       Fake.KindCount(fckExec));
@@ -549,7 +536,7 @@ var
   Fake: TSqlFakeConnector;
   DB: TSqlConnection;
   Batch: TBatchStatement;
-  Res: TSqlCommandResults;
+  Res: TSqlCommandResultArray;
 begin
   OpenDirect(Fake, DB);
   try
@@ -558,9 +545,8 @@ begin
     Batch.AddBatch();
     Res := Batch.Exec();
     try
-      AssertEquals('first submission runs', 1, Res.Count);
+      AssertEquals('first submission runs', 1, Length(Res));
     finally
-      Res.Free();
     end;
     Batch.Bind('a', Int64(2));
     Batch.AddBatch();
@@ -569,9 +555,8 @@ begin
     Res := Batch.Exec();
     try
       AssertEquals('fresh entries run after submission', 2,
-        Res.Count);
+        Length(Res));
     finally
-      Res.Free();
     end;
     AssertEquals('three sends total', 3, Fake.KindCount(fckExec));
   finally
@@ -663,7 +648,7 @@ var
   DB: TSqlConnection;
   Tx: TSqlTransaction;
   Batch: TBatchStatement;
-  Res: TSqlCommandResults;
+  Res: TSqlCommandResultArray;
   Raised: Boolean;
 begin
   OpenDirect(Fake, DB);
@@ -676,9 +661,8 @@ begin
       QueueTwo(Batch);
       Res := Batch.Exec();
       try
-        AssertEquals('two results in tx', 2, Res.Count);
+        AssertEquals('two results in tx', 2, Length(Res));
       finally
-        Res.Free();
       end;
       AssertEquals('one begin for tx and batch', 1,
         Fake.KindCount(fckBegin));
@@ -693,7 +677,6 @@ begin
         Fake.LastSession().FailExecError := FakeError('XX000',
           'tx boom', sdUsable);
         Res := Batch.Exec();
-        Res.Free();
       except
         on E: ESqlError do
           Raised := True;
@@ -715,7 +698,7 @@ var
   Fake: TSqlFakeConnector;
   Pool: TSqlPool;
   Batch: TBatchStatement;
-  Res: TSqlCommandResults;
+  Res: TSqlCommandResultArray;
 begin
   Fake := TSqlFakeConnector.Create(nil);
   Pool := PoolOfSize(Fake, 2);
@@ -725,18 +708,16 @@ begin
     Batch.AddBatch();
     Res := Batch.Exec();
     try
-      AssertEquals('pool batch runs', 1, Res.Count);
+      AssertEquals('pool batch runs', 1, Length(Res));
     finally
-      Res.Free();
     end;
     AssertEquals('one session opened', 1, Fake.KindCount(fckOpen));
     Batch.Bind('a', Int64(2));
     Batch.AddBatch();
     Res := Batch.Exec();
     try
-      AssertEquals('pool batch reruns', 1, Res.Count);
+      AssertEquals('pool batch reruns', 1, Length(Res));
     finally
-      Res.Free();
     end;
     AssertEquals('physical session reused', 1,
       Fake.KindCount(fckOpen));

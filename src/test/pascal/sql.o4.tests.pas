@@ -180,7 +180,6 @@ begin
         AssertTrue('factory rejects nil observer',
           RejectedObserver);
       finally
-        Inner.Free();
       end;
       AssertEquals('no events from rejected factories', 0,
         Obs.StartCount());
@@ -199,7 +198,7 @@ var
   Fake: TSqlFakeConnector;
   DB: TSqlConnection;
   Sets: TSqlCommandSet;
-  Res: TSqlCommandResults;
+  Res: TSqlCommandResultArray;
 begin
   OpenDirect(Fake, DB);
   try
@@ -210,9 +209,8 @@ begin
       Sets.Add(UpdateStmt(DB, 1));
       Res := Sets.Exec();
       try
-        AssertEquals('one wrapped result', 1, Res.Count);
+        AssertEquals('one wrapped result', 1, Length(Res));
       finally
-        Res.Free();
       end;
       AssertEquals('events flow through retained observer', 1,
         TSqlRecordingObserver(
@@ -231,7 +229,7 @@ var
   DB: TSqlConnection;
   Obs: TSqlRecordingObserver;
   Sets: TSqlCommandSet;
-  Res: TSqlCommandResults;
+  Res: TSqlCommandResultArray;
   Start: TSqlObservationStart;
   Got: TSqlObservationResult;
 begin
@@ -251,11 +249,10 @@ begin
         Res := Sets.Exec();
         try
           AssertEquals('two results in addition order', 2,
-            Res.Count);
+            Length(Res));
           AssertTrue('first known', Res[0].HasRowsAffected);
           AssertTrue('second known', Res[1].HasRowsAffected);
         finally
-          Res.Free();
         end;
         AssertTrue('set committed', Sets.Outcome = scoCommitted);
         AssertEquals('one start per submission', 1,
@@ -300,7 +297,7 @@ var
   Conn: TSqlConnection;
   Obs: TSqlRecordingObserver;
   Sets: TSqlCommandSet;
-  Res: TSqlCommandResults;
+  Res: TSqlCommandResultArray;
   Start: TSqlObservationStart;
   Got: TSqlObservationResult;
 begin
@@ -319,9 +316,8 @@ begin
           Sets.Add(UpdateStmt(Conn, 2));
           Res := Sets.Exec(SqlNoDeadline());
           try
-            AssertEquals('two pooled results', 2, Res.Count);
+            AssertEquals('two pooled results', 2, Length(Res));
           finally
-            Res.Free();
           end;
           AssertTrue('pooled set committed',
             Sets.Outcome = scoCommitted);
@@ -359,7 +355,7 @@ var
   Tx: TSqlTransaction;
   Obs: TSqlRecordingObserver;
   Sets: TSqlCommandSet;
-  Res: TSqlCommandResults;
+  Res: TSqlCommandResultArray;
   Got: TSqlObservationResult;
 begin
   OpenDirect(Fake, DB);
@@ -377,9 +373,8 @@ begin
           Sets.Add(UpdateStmt(Tx, 2));
           Res := Sets.Exec();
           try
-            AssertEquals('two joined results', 2, Res.Count);
+            AssertEquals('two joined results', 2, Length(Res));
           finally
-            Res.Free();
           end;
           AssertTrue('joined outcome is caller-owned',
             Sets.Outcome = scoCallerOwned);
@@ -438,7 +433,7 @@ begin
             sdUsable);
           Raised := False;
           try
-            Sets.Exec().Free();
+            Sets.Exec();
           except
             on E: ESqlError do
             begin
@@ -512,7 +507,7 @@ begin
         Sets.Add(Bad);
         Raised := False;
         try
-          Sets.Exec().Free();
+          Sets.Exec();
         except
           on E: ESqlBindingError do
             Raised := True;
@@ -577,7 +572,7 @@ begin
           Sets.Add(UpdateStmt(Conn, 2));
           Raised := False;
           try
-            Sets.Exec().Free();
+            Sets.Exec();
           except
             on E: ESqlError do
             begin
@@ -640,7 +635,7 @@ begin
           Sets.Add(UpdateStmt(Conn, 1));
           Raised := False;
           try
-            Sets.Exec().Free();
+            Sets.Exec();
           except
             on E: EFiberCancelled do
               Raised := True;
@@ -700,7 +695,7 @@ begin
           Sets.Add(UpdateStmt(Conn, 1));
           Raised := False;
           try
-            Sets.Exec().Free();
+            Sets.Exec();
           except
             on E: EFiberCancelled do
               Raised := True;
@@ -753,7 +748,7 @@ begin
         Sets.Add(UpdateStmt(Pool, 1));
         Raised := False;
         try
-          Sets.Exec().Free();
+          Sets.Exec();
         except
           on E: ESqlUnknownOutcomeError do
             Raised := True;
@@ -787,7 +782,7 @@ var
   Obs: TSqlRecordingObserver;
   Sets: TSqlCommandSet;
   S: TSqlFakeSession;
-  Res: TSqlCommandResults;
+  Res: TSqlCommandResultArray;
   Got: TSqlObservationResult;
 begin
   OpenDirect(Fake, DB);
@@ -803,11 +798,10 @@ begin
         Sets.Add(UpdateBatch(DB));
         Res := Sets.Exec();
         try
-          AssertEquals('one result per Add', 2, Res.Count);
+          AssertEquals('one result per Add', 2, Length(Res));
           AssertTrue('single known', Res[0].HasRowsAffected);
           AssertTrue('folded known', Res[1].HasRowsAffected);
         finally
-          Res.Free();
         end;
         AssertTrue('set committed',
           Sets.Outcome = scoCommitted);
@@ -832,7 +826,7 @@ var
   Pool: TSqlPool;
   Obs: TSqlRecordingObserver;
   Sets: TSqlCommandSet;
-  Res: TSqlCommandResults;
+  Res: TSqlCommandResultArray;
   Start: TSqlObservationStart;
   Got: TSqlObservationResult;
 begin
@@ -848,9 +842,8 @@ begin
         Res := Sets.Exec();
         try
           AssertEquals('empty set maps to empty list', 0,
-            Res.Count);
+            Length(Res));
         finally
-          Res.Free();
         end;
         AssertTrue('empty owned set not committed',
           Sets.Outcome = scoNotCommitted);
@@ -917,7 +910,7 @@ var
   DB: TSqlConnection;
   Obs: TSqlThrowingObserver;
   Sets: TSqlCommandSet;
-  Res: TSqlCommandResults;
+  Res: TSqlCommandResultArray;
   S: TSqlFakeSession;
   Raised: Boolean;
 begin
@@ -934,9 +927,8 @@ begin
         Res := Sets.Exec();
         try
           AssertEquals('results intact under throwing observer',
-            2, Res.Count);
+            2, Length(Res));
         finally
-          Res.Free();
         end;
         AssertTrue('outcome intact under throwing observer',
           Sets.Outcome = scoCommitted);
@@ -951,7 +943,7 @@ begin
         Sets.Add(UpdateStmt(DB, 1));
         Raised := False;
         try
-          Sets.Exec().Free();
+          Sets.Exec();
         except
           on E: ESqlError do
           begin
@@ -983,7 +975,7 @@ var
   DB: TSqlConnection;
   Obs: TSqlRecordingObserver;
   Sets: TSqlCommandSet;
-  Res: TSqlCommandResults;
+  Res: TSqlCommandResultArray;
 begin
   OpenDirect(Fake, DB);
   try
@@ -996,9 +988,8 @@ begin
         Res := Sets.Exec();
         try
           AssertEquals('one result under nil-state observer', 1,
-            Res.Count);
+            Length(Res));
         finally
-          Res.Free();
         end;
         AssertEquals('completion runs on nil state', 1,
           Obs.FinishCount());
@@ -1021,7 +1012,7 @@ var
   DB: TSqlConnection;
   Obs: TSqlRecordingObserver;
   Sets: TSqlCommandSet;
-  Res: TSqlCommandResults;
+  Res: TSqlCommandResultArray;
 begin
   OpenDirect(Fake, DB);
   try
@@ -1032,7 +1023,6 @@ begin
       try
         Sets.Add(UpdateStmt(DB, 1));
         Res := Sets.Exec();
-        Res.Free();
         AssertTrue('finish receives the start state',
           Obs.FinishState(0) = Obs.StartState(0));
         AssertTrue('paired state is live',

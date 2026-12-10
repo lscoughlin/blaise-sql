@@ -239,6 +239,7 @@ type
     procedure Bind(const AName: string; const AValue: string); overload;
     procedure Bind(const AName: string; const AValue: array of Byte); overload;
     procedure Bind(const AName: string; const AValue: TDecimal); overload;
+    procedure Bind(APosition: Int; const AValue: TUuid); overload;
     procedure Bind(const AName: string; const AValue: TUuid); overload;
     procedure Bind(const AName: string; const AValue: TDate); overload;
     procedure Bind(const AName: string; const AValue: TTime); overload;
@@ -282,8 +283,8 @@ type
     { Card S2: validate every entry, detach the queue and dispatch
       (optional driver batch path, else one Exec per entry in order).
       The base default raises; concrete owners override. }
-    function Exec: TSqlCommandResults; overload; virtual;
-    function Exec(const AOp: TSqlOperation): TSqlCommandResults; overload;
+    function Exec: TSqlCommandResultArray; overload; virtual;
+    function Exec(const AOp: TSqlOperation): TSqlCommandResultArray; overload;
       virtual;
   end;
 
@@ -296,8 +297,8 @@ type
     property Outcome: TSqlCommandSetOutcome read GetOutcome;
     procedure Add(const AStatement: TSqlStatement); overload; virtual; abstract;
     procedure Add(const ABatch: TBatchStatement); overload; virtual; abstract;
-    function Exec: TSqlCommandResults; overload; virtual; abstract;
-    function Exec(const AOp: TSqlOperation): TSqlCommandResults; overload;
+    function Exec: TSqlCommandResultArray; overload; virtual; abstract;
+    function Exec(const AOp: TSqlOperation): TSqlCommandResultArray; overload;
       virtual; abstract;
   end;
 
@@ -321,9 +322,17 @@ type
 
   TSqlCommands = class
   public
-    function CreateCommandSet: TSqlCommandSet; overload; virtual; abstract;
+    { FX3 (lsc/plan/sql-fix/fixes.adoc): the two shorter forms are
+      concrete and delegate to the full form, so a subclass that
+      overrides only the full form (the only cross-unit override the
+      compiler currently matches) still has every vtable slot
+      pointing at a defined symbol. Previously all three were
+      abstract and a partial subclass left abstract symbols
+      undefined at Mach-O link time. Subclasses that override all
+      three are unaffected. }
+    function CreateCommandSet: TSqlCommandSet; overload; virtual;
     function CreateCommandSet(const ASavepointName: string): TSqlCommandSet;
-      overload; virtual; abstract;
+      overload; virtual;
     function CreateCommandSet(const ASavepointName: string;
       const AOp: TSqlOperation): TSqlCommandSet; overload; virtual; abstract;
     function Prepare(const ASql: string): TSqlStatement; virtual; abstract;
@@ -477,7 +486,7 @@ type
     FConn: TSqlDirectConnection;
     FTxTracker: TSqlTxTracker;
     function RunEntries(const AEntries: TSqlStatementSnapshotArray;
-      const AOp: TSqlOperation): TSqlCommandResults;
+      const AOp: TSqlOperation): TSqlCommandResultArray;
   public
     constructor Create(AConn: TSqlDirectConnection; const ASql: string;
       APattern: TSqlNamedVariablePattern);
@@ -485,9 +494,9 @@ type
       AOwner: TSqlOwner; ATx: TSqlTxTracker; const ASql: string;
       APattern: TSqlNamedVariablePattern);
     procedure RequireTxUsable(const AOp: string);
-    function RunOp(const AOp: TSqlOperation): TSqlCommandResults;
-    function Exec: TSqlCommandResults; overload; override;
-    function Exec(const AOp: TSqlOperation): TSqlCommandResults; overload;
+    function RunOp(const AOp: TSqlOperation): TSqlCommandResultArray;
+    function Exec: TSqlCommandResultArray; overload; override;
+    function Exec(const AOp: TSqlOperation): TSqlCommandResultArray; overload;
       override;
   end;
 
@@ -700,6 +709,21 @@ var
 begin
   Session := AConnector.Open(AOp);
   Result := TSqlDirectConnection.Create(AConnector, Session, ColonPrefix);
+end;
+
+{ FX3 delegating forms: see the TSqlCommands declaration. An empty
+  savepoint name here means the unnamed form; a subclass that only
+  overrides the full form decides how to treat it (the direct and
+  pooled handles override all three and never inherit this path). }
+function TSqlCommands.CreateCommandSet: TSqlCommandSet;
+begin
+  Result := CreateCommandSet('', SqlNoDeadline());
+end;
+
+function TSqlCommands.CreateCommandSet(
+  const ASavepointName: string): TSqlCommandSet;
+begin
+  Result := CreateCommandSet(ASavepointName, SqlNoDeadline());
 end;
 
 constructor TSqlCapability.Create(AGuard: TSqlLeaseGuard);
@@ -1037,6 +1061,13 @@ begin
   SetBinding(SqlNamedBinding(AName, SqlDecimal(AValue)));
 end;
 
+procedure TSqlPreparedStatement.Bind(APosition: Int;
+  const AValue: TUuid);
+begin
+  CheckBindPosition(APosition, 'Bind');
+  SetBinding(SqlPositionalBinding(APosition, SqlUuid(AValue)));
+end;
+
 procedure TSqlPreparedStatement.Bind(const AName: string;
   const AValue: TUuid);
 begin
@@ -1145,12 +1176,12 @@ begin
   SetLength(FQueue, 0);
 end;
 
-function TBatchStatement.Exec: TSqlCommandResults;
+function TBatchStatement.Exec: TSqlCommandResultArray;
 begin
   raise NotYet('TBatchStatement.Exec');
 end;
 
-function TBatchStatement.Exec(const AOp: TSqlOperation): TSqlCommandResults;
+function TBatchStatement.Exec(const AOp: TSqlOperation): TSqlCommandResultArray;
 begin
   raise NotYet('TBatchStatement.Exec with op');
 end;
@@ -1938,7 +1969,7 @@ end;
   entry index when known; cancellation propagates untouched. }
 function TSqlDirectBatch.RunEntries(
   const AEntries: TSqlStatementSnapshotArray;
-  const AOp: TSqlOperation): TSqlCommandResults;
+  const AOp: TSqlOperation): TSqlCommandResultArray;
 var
   Bound: array of TSqlBoundCommand;
   I: Int;
@@ -1971,19 +2002,19 @@ begin
   end;
 end;
 
-function TSqlDirectBatch.Exec: TSqlCommandResults;
+function TSqlDirectBatch.Exec: TSqlCommandResultArray;
 begin
   Result := RunOp(SqlNoDeadline());
 end;
 
 function TSqlDirectBatch.Exec(
-  const AOp: TSqlOperation): TSqlCommandResults;
+  const AOp: TSqlOperation): TSqlCommandResultArray;
 begin
   Result := RunOp(AOp);
 end;
 
 function TSqlDirectBatch.RunOp(
-  const AOp: TSqlOperation): TSqlCommandResults;
+  const AOp: TSqlOperation): TSqlCommandResultArray;
 var
   Entries: TSqlStatementSnapshotArray;
   I: Int;

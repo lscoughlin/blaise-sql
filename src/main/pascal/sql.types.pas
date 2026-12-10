@@ -155,7 +155,10 @@ type
     RowsAffected: Int64;
   end;
 
-  TSqlCommandResults = TList<TSqlCommandResult>;
+  { Explicit array of command results (one per batch entry / set
+    addition, in order). A dynamic array, not a TList alias: results
+    are owned by the caller via ARC and need no Free. }
+  TSqlCommandResultArray = array of TSqlCommandResult;
 
   { TSqlParam — one named one-shot argument. The bind marker name lives
     here, not on TSqlValue. Duplicate names in one argument array are
@@ -302,6 +305,9 @@ function SqlCell(const AColumn: TSqlColumn;
   contract. Metadata (name, ordinal, kind) is preserved. }
 function SqlSnapshotValue(const AValue: TSqlValue): TSqlValue;
 function SqlParam(const AName: string; const AValue: TSqlValue): TSqlParam;
+{ Append one command result to a result array (batch/set builders). }
+procedure SqlAppendCommandResult(var AResults: TSqlCommandResultArray;
+  const AValue: TSqlCommandResult);
 function SqlNoDeadline: TSqlOperation;
 function SqlDeadline(ADeadlineNs: Int64): TSqlOperation;
 function SqlDefaultTxOptions: TSqlTxOptions;
@@ -873,6 +879,13 @@ function SqlParam(const AName: string; const AValue: TSqlValue): TSqlParam;
 begin
   Result.Name := AName;
   Result.Value := AValue;
+end;
+
+procedure SqlAppendCommandResult(var AResults: TSqlCommandResultArray;
+  const AValue: TSqlCommandResult);
+begin
+  SetLength(AResults, Length(AResults) + 1);
+  AResults[High(AResults)] := AValue;
 end;
 
 function SqlNoDeadline: TSqlOperation;

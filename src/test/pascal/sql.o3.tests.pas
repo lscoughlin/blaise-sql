@@ -912,7 +912,7 @@ var
   Pool: TSqlObservedPool;
   Conn: TSqlConnection;
   Batch: TBatchStatement;
-  Results: TSqlCommandResults;
+  Results: TSqlCommandResultArray;
 begin
   Fake := TSqlFakeConnector.Create(nil);
   try
@@ -931,9 +931,8 @@ begin
           Obs.Clear();
           Results := Batch.Exec(SqlNoDeadline());
           try
-            AssertEquals('both entries ran', 2, Results.Count);
+            AssertEquals('both entries ran', 2, Length(Results));
           finally
-            Results.Free();
           end;
           AssertEquals('batch plus implicit lease pair', 2,
             Obs.FinishCount());
@@ -956,9 +955,8 @@ begin
             Results := Batch.Exec(SqlNoDeadline());
             try
               AssertEquals('checkout batch ran', 2,
-                Results.Count);
+                Length(Results));
             finally
-              Results.Free();
             end;
             AssertEquals('checkout batch emits one pair', 1,
               Obs.FinishCount());
