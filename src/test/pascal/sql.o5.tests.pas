@@ -1,15 +1,15 @@
-{ POST-O5 adapter and comparison tests (card POST-O5).
+{ blaise-sql — observability adapter tests.
 
-  Covers the Slog example and the OpenTelemetry mapping against the
-  POST-O1 contract only: one duration sample per logical batch, span
-  and histogram timing alignment, pool wait/use/timeout mapping,
-  caller-context capture, cursor failure correlation, and payload and
-  label limits. The suite also drives both adapters through the real
-  O1 dispatch helper (TSqlObservedScope and the isolated emitters) so
-  the mapping is proven on the emission path POST-O2..O4 will reuse.
+  Covers the Slog example and the OpenTelemetry mapping against the observation
+  contract only: one duration sample per logical batch, span and histogram
+  timing alignment, pool wait/use/timeout mapping, caller-context capture,
+  cursor failure correlation, and payload and label limits. The suite also
+  drives both adapters through the real observation dispatch helper
+  (TSqlObservedScope and the isolated emitters) so the mapping is proven on the
+  emission path observed connection, pool and command-set paths uses.
 
-  Suite registration belongs to the coordinator (POST-O6); this unit
-  self-registers and is pulled in once the coordinator lists it in
+  The suite self-registers during initialization; this unit
+  self-registers and is pulled in once the test suite lists it in
   Test.Registry. }
 
 unit Sql.O5.Tests;

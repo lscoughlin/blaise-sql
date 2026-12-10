@@ -1,4 +1,4 @@
-{ POST-O0 mixed baseline consumer.
+{ Mixed ordinary/observed baseline consumer.
 
   A clean application built only against the installed blaise-sql
   package. It runs both attachment modes in one process — an ordinary

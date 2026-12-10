@@ -1,5 +1,5 @@
 {
-  blaise-sql — streaming and document payload storage (card V2).
+  blaise-sql — streaming and document payload storage.
 
   Unit Sql.Payloads owns the byte mechanics behind binary and text
   snapshots: chunked reads from the caller's current position through
@@ -16,7 +16,8 @@
   Threading: a storage object is safe to share across readers once the
   snapshot completes (readers only read). Snapshotting itself is a
   single-owner operation.
-}
+
+  Design context: docs/design.adoc in this repository. }
 
 unit Sql.Payloads;
 

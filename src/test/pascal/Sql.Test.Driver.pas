@@ -1,5 +1,5 @@
 {
-  blaise-sql — scripted fake driver and fixtures (card F0).
+  blaise-sql — scripted fake driver and fixtures.
 
   Unit Sql.Test.Driver implements a fake connector/session/cursor with
   an ordered call log, versioned handles, a controllable clock and

@@ -1,6 +1,5 @@
-{ POST-O2 observed direct connection, command and transaction wiring
-  plus the shared observed cursor handoff (card POST-O2, over merged
-  POST-O1).
+{ blaise-sql — observed-connection and cursor tests.
+  plus the shared observed cursor handoff.
 
   Drives the observed direct path over the scripted fake: successful
   and failed open and execution, prepared execution, scalar and native
@@ -11,8 +10,8 @@
   checks its start/finish pairs and the single terminal cursor event,
   including destructor cleanup after prior settlement.
 
-  Suite registration belongs to the coordinator (POST-O6); this unit
-  self-registers and is pulled in once the coordinator lists it in
+  The suite self-registers during initialization; this unit
+  self-registers and is pulled in once the test suite lists it in
   Test.Registry. }
 
 unit Sql.O2.Tests;

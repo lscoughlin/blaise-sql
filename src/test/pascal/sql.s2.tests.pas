@@ -1,5 +1,5 @@
 {
-  blaise-sql S2 tests: prepared statements and batches.
+  blaise-sql — prepared-statement and batch tests.
 
   Covers Prepare/PrepareBatch on pool, connection and transaction
   (through TSqlCommands receivers, capturing the pattern at
@@ -10,8 +10,7 @@
   without replay, scalar fallback order, the optional driver batch
   hook for nonempty queues only, acknowledged-count and entry-index
   reporting, cancellation without replay, statement reuse, row sets
-  surviving their statement, and separate commands per Exec.
-}
+  surviving their statement, and separate commands per Exec. }
 
 unit Sql.S2.Tests;
 

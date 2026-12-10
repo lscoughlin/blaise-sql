@@ -1,5 +1,5 @@
 {
-  blaise-sql — immutable rows (card R1).
+  blaise-sql — immutable rows.
 
   Unit Sql.Rows supplies the concrete TSqlRow and TSqlValueEnumerator
   subclasses. An immutable row owns stamped, deep-copied cells and shares
@@ -7,7 +7,8 @@
   closure. The base class TSqlRow (in Sql.Client) implements Has and all
   type-named readers once by selecting a cell and delegating to its
   record API.
-}
+
+  Design context: docs/design.adoc in this repository. }
 
 unit Sql.Rows;
 

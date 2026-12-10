@@ -1,5 +1,5 @@
 {
-  blaise-sql P1 tests: bounded pooled leases.
+  blaise-sql — bounded pool tests.
 
   Covers bounded creation under one monotonic budget, idle/reset/retire
   states, FIFO waiter handoff, shutdown and drained wait. The mutex
@@ -8,8 +8,7 @@
   all waiters). Cancellation follows the delivered-once EFiberCancelled
   rule with NonCancellable bounded cleanup; an unrelated waiter
   progresses while one waiter is parked. Contention runs on dedicated
-  threads and shared fibres, with the attached root driving the rest.
-}
+  threads and shared fibres, with the attached root driving the rest. }
 
 unit Sql.P1.Tests;
 

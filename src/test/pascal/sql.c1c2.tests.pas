@@ -1,5 +1,5 @@
 {
-  blaise-sql C1/C2 tests: command sets and named savepoints.
+  blaise-sql — command-set and named-savepoint tests.
 
   Covers single ownership and single-use sealing, Add of ordinary and
   batch statements (including empty batches and unfinished-batch
@@ -9,8 +9,7 @@
   EFiberCancelled preservation, the named overloads with the exact
   savepoint established at factory return, lease plus private
   transaction reservation, collision and nested-invalidation handling,
-  and bounded rollback-to/release recovery.
-}
+  and bounded rollback-to/release recovery. }
 
 unit Sql.C1C2.Tests;
 

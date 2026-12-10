@@ -1,11 +1,12 @@
 {
-  blaise-sql — driver-author API (card K0).
+  blaise-sql — driver-author API.
 
   Unit Sql.Driver publishes the abstract connector/session/cursor hooks.
   A fake connector uses the same injection path as a production driver.
   Real session semantics (bind, exec, cursors, transactions, reset) belong
-  to the driver cards; the optional batch hook defaults to scalar fallback.
-}
+  to the concrete drivers; the optional batch hook defaults to scalar fallback.
+
+  Design context: docs/design.adoc in this repository. }
 
 unit Sql.Driver;
 

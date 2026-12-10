@@ -1,13 +1,12 @@
-{ POST-O5 adapter consumer: external proof over installed units.
+{ Observability adapter consumer: external proof over installed units.
 
   A clean application built only against the installed blaise-sql
-  package. It drives the Slog example adapter (O5Slog) and the
-  OpenTelemetry mapping (O5Otel) through the installed dispatch
+  package. It drives the structured-log example adapter and the
+  OpenTelemetry mapping in this consumer through the installed dispatch
   helper (TSqlObservedScope plus the isolated emitters), the same
   emission path the suites cover in-tree. No fake driver is needed:
   the adapters consume observation payloads, and the scope path is
-  real end to end. Prints deterministic O5 lines ending in
-  `O5 adapters done failed=0`. }
+  real end to end. Prints deterministic adapter result lines and exits non-zero on failure. }
 
 program Adapters;
 

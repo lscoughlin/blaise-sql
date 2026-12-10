@@ -1,13 +1,12 @@
-{ POST-O5 OpenTelemetry mapping example (card POST-O5, over POST-O1).
+{ blaise-sql — OpenTelemetry observability adapter example.
 
-  Unit Sql.O5.Otel maps SQL observation payloads onto the
-  OpenTelemetry database-client shape without depending on any OTel
-  SDK: spans, duration histograms, pool wait/use/timeout signals and
-  two recording sinks (spans + metric samples) that suites and the
-  probe consumer assert against. The mapping consumes only the POST-O1
-  contract, so it keeps working unchanged once POST-O2..O4 add event
-  emission: every rule below is driven by payloads the contract
-  already publishes.
+  Unit Sql.O5.Otel maps SQL observation payloads onto the OpenTelemetry
+  database-client shape without depending on any OTel SDK: spans, duration
+  histograms, pool wait/use/timeout signals and two recording sinks (spans +
+  metric samples) that suites and the probe consumer assert against. The
+  mapping consumes only the observation contract, so it keeps working unchanged
+  once observed connection, pool and command-set paths emit additional events:
+  every rule below is driven by payloads the contract already publishes.
 
   Timing boundary (one rule for spans and histograms): a finished
   logical execution appends exactly one span and exactly one

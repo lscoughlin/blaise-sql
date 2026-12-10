@@ -103,7 +103,10 @@ named with an explicit operation), plus one-shot `Exec` / `Query`.
 |`TSqlPreparedStatement`
 |Common base of ordinary and batch statements. Holds the originating
 owner, SQL, the marker pattern captured at prepare time, and the
-current bindings. Implements every typed `Bind` overload once.
+current bindings. Implements every typed `Bind` overload once. Each
+binder returns the prepared statement so calls chain; `AddBatch` is
+declared on this base (rejecting non-batch statements) so a chain can
+queue an entry before continuing to bind through the statement.
 
 |`TSqlStatement`
 |One execution at a time: `Exec` returns one `TSqlCommandResult`,
@@ -260,7 +263,12 @@ dialect aliases, before submission. Driver-generated control uses
 dedicated session hooks.
 
 `TSqlTransaction` supports explicit `Commit(Op)` / `Rollback(Op)`.
-`Close` on an unfinished transaction performs bounded rollback;
+The factory that creates it records the creation operation
+(`SetBeginOperation` / `BeginOperation`); the parameterless
+`Commit()` overload commits with that recorded operation.
+`TSqlConnection` carries `DefaultOperation` and `DefaultTxOptions`
+for its parameterless `BeginTransaction()` overload, which forwards
+both. `Close` on an unfinished transaction performs bounded rollback;
 after a terminal outcome it is harmless. The core recognises active,
 rollback-required, committed, rolled-back and outcome-unknown
 states. The parent connection rejects commands while its transaction
@@ -434,8 +442,15 @@ post-send failure raises with no fallback and no replay.
   capacity and socket readiness; concurrency is opt-in by submitting
   a whole operation to an `IExecutor`.
 * Admission reserves a slot under the pool mutex; connect, reset and
-  retire run outside it. Cancellation racing a handoff either removes
-  the waiter or returns its slot exactly once. Closing the pool stops
+  retire run outside it. `Acquire()` without an operation uses the
+  pool's default: its stored absolute `DefaultOperation`, or a fresh
+  deadline computed at call time from `DefaultAcquireTimeoutMs` when
+  that duration option is non-negative (an absolute deadline stored in
+  options would expire while the pool lives). A pooled checkout
+  inherits that default operation.
+
+* Cancellation racing a handoff either removes the waiter or
+  returns its slot exactly once. Closing the pool stops
   admission, wakes waiters, and lets outstanding leases retire on
   return; quarantined sessions count against capacity until retired.
 * A live row set retains its lease; closing a parent with a live

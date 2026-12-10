@@ -1,5 +1,5 @@
 {
-  blaise-sql — checkout lease ownership (card L1).
+  blaise-sql — checkout lease ownership.
 
   Unit Sql.Leases owns the single ownership graph for direct and pooled
   handles. One TSqlCheckout wraps exactly one physical driver session for
@@ -11,7 +11,8 @@
   best-effort and never raises. A driver capability factory receives the
   checkout's core-owned lease guard; every capability handle checks that
   guard, so a retained handle goes stale with its checkout.
-}
+
+  Design context: docs/design.adoc in this repository. }
 
 unit Sql.Leases;
 

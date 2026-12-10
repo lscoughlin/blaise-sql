@@ -1,5 +1,5 @@
 {
-  blaise-sql V2 tests: Sql.Payloads snapshots and document codecs.
+  blaise-sql — payload and document tests.
 
   Covers binary snapshots from the current position through EOF (source
   left open, readers independent and interleaved), CLOB snapshots with
@@ -8,8 +8,7 @@
   cleanup on error and last release, JSON object and XML document
   snapshot/read round trips with independence from later mutation,
   shape errors (nil, empty, literal null, array root, malformed XML,
-  multi-root XML) and explicit text conversions.
-}
+  multi-root XML) and explicit text conversions. }
 
 unit Sql.V2.Tests;
 

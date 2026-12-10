@@ -1,5 +1,5 @@
 {
-  blaise-sql R1 tests: immutable rows and the base-class reader seam.
+  blaise-sql — immutable-row tests.
 
   Covers both virtual GetItem overloads, ColumnCount/Columns/Names from
   one immutable projection, fresh value enumerators, Has and every
@@ -7,8 +7,7 @@
   out defaults, conversion errors), duplicate labels, metadata
   immutability, zero-column rows, cell survival after row release,
   snapshot ownership, temporal reads with offsets, JSON/XML snapshot
-  reads and binary payloads with PayloadSize/Spilled.
-}
+  reads and binary payloads with PayloadSize/Spilled. }
 
 unit Sql.R1.Tests;
 

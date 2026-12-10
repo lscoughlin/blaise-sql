@@ -1,18 +1,17 @@
-{ POST-O0 source proof: the deriving half of the sharing shape.
+{ Source-built sharing proof: the deriving half of the sharing shape.
 
   TInheritObservedPool retains an ordinary TSqlPool and
   TInheritObservedConnection retains an ordinary TSqlConnection; both
   forward every call to the wrapped ordinary handle. No existing unit
   was modified to admit them: they use only the public interface
   sections of Sql.Client, Sql.Pool, Sql.Driver and Sql.Types. This is
-  the miniature of the POST-O1..O5 architecture (observed-only
+  the same architecture used by Sql.Observability (observed-only
   concrete code wrapping the ordinary implementation): the real
   TSqlObservedPool/TSqlObservedConnection follow the same shape with
   real observation events around the forwarded calls.
 
   The wrappers derive from the existing command types; this variant
-  builds from source alongside the ordinary units (the shape POST-O1
-  uses inside the library build). Calls to overload-group members route
+  builds from source alongside the ordinary units (the shape used by Sql.Observability inside the library build). Calls to overload-group members route
   through the base static type — the same AsCommands idiom the
   library's own suites use at every CreateCommandSet call site. The
   inheritance shape itself is exercised from installed units by the mixed consumer. }

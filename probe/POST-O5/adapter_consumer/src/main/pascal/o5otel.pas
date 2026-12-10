@@ -1,12 +1,11 @@
-{ POST-O5 OpenTelemetry mapping example (card POST-O5, over POST-O1).
+{ OpenTelemetry mapping example for SQL observations.
 
   Unit Sql.O5.Otel maps SQL observation payloads onto the
   OpenTelemetry database-client shape without depending on any OTel
   SDK: spans, duration histograms, pool wait/use/timeout signals and
   two recording sinks (spans + metric samples) that suites and the
-  probe consumer assert against. The mapping consumes only the POST-O1
-  contract, so it keeps working unchanged once POST-O2..O4 add event
-  emission: every rule below is driven by payloads the contract
+  probe consumer assert against. The mapping consumes only the Sql.Observability
+  contract, so it is independent of which observed objects emit events: every rule below is driven by payloads the contract
   already publishes.
 
   Timing boundary (one rule for spans and histograms): a finished
@@ -25,7 +24,7 @@
   `db.client.pool.timeout_count` by one and appends no wait_time
   sample. Pool metric names follow the OpenTelemetry database-metrics
   Development set; the span attributes follow the database-client-span
-  set (observability.adoc links both).
+  set.
 
   Caller-context capture follows the contract note: the observer
   captures TraceId/SpanId at start (in the returned state) and uses

@@ -1,13 +1,12 @@
 {
-  blaise-sql F0 tests: fake driver and fixture self-test.
+  blaise-sql — fake-driver fixture tests.
 
   Asserts one explicit begin, known cursor metadata with SqlCell-stamped
   cells, stale-handle rejection after reset, distinguishable pre/post
   send failures, gates that resume without sleeps, the driver-owned
   implicit cursor transaction, the failed explicit transaction, per
   session SQL attribution, savepoint logging and the lost commit
-  acknowledgement.
-}
+  acknowledgement. }
 
 unit Sql.F0.Tests;
 

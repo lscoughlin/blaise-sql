@@ -1,13 +1,12 @@
 {
-  blaise-sql R2 tests: cursor-backed row sets.
+  blaise-sql — cursor-backed row-set tests.
 
   Covers Columns before the first fetch (including zero-row queries),
   single-use iteration, owned row snapshots under driver fetch-buffer
   reuse, binary reader survival across fetches, Close and lease reuse,
   retained rows after Close and reuse, second-enumerator rejection,
   late fetch/finish errors with retirement, early Close preserving the
-  caller's exception, BREAK handling and parent-close revocation.
-}
+  caller's exception, BREAK handling and parent-close revocation. }
 
 unit Sql.R2.Tests;
 

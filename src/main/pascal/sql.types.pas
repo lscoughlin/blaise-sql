@@ -1,20 +1,20 @@
 {
-  blaise-sql — driver-neutral SQL library, shared value contracts (K0)
-  with value bodies (V1) and streaming/document payload wiring (V2).
-
-  Unit Sql.Types owns the logical kinds, column metadata, the TSqlValue
-  record surface, one-shot parameters, command results, operations,
-  transaction options and the error/disposition vocabulary.
-
-  V1 implements every scalar constructor (with calendar/clock validation
-  on bind), the array constructors with element kinds, immutable array
-  snapshots, typed readers with strict kind checks, SqlCell/SqlColumn
-  metadata factories and the strict AsInt64 accessor. V2 wires the
-  stream and document readers to Sql.Payloads snapshots (the K0
-  integrator seam): binary/text snapshots, independent readers, spill
-  accounting and JSON/XML document reads. Only Sql.Payloads knows bytes
-  and files; this unit only knows values.
-}
+  blaise-sql — shared SQL value and error contracts.
+  
+    Unit Sql.Types owns the logical kinds, column metadata, the TSqlValue
+    record surface, one-shot parameters, command results, operations,
+    transaction options and the error/disposition vocabulary.
+  
+    This unit implements every scalar constructor (with calendar/clock
+    validation on bind), the array constructors with element kinds,
+    immutable array snapshots, typed readers with strict kind checks,
+    SqlCell/SqlColumn metadata factories and the strict AsInt64 accessor.
+    Sql.Types wires the stream and document readers to Sql.Payloads
+    snapshots: binary/text snapshots, independent readers, spill
+    accounting and JSON/XML document reads. Only Sql.Payloads knows bytes
+    and files; this unit only knows values.
+  
+    Design context: docs/design.adoc in this repository. }
 
 unit Sql.Types;
 

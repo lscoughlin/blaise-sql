@@ -1,4 +1,4 @@
-{ POST-O0 sharing proof: a separate observed-side implementation on the
+{ Sharing proof: a separate observed-side implementation on the
   existing public SQL types.
 
   TProofObservedPool retains an ordinary TSqlPool and
@@ -6,7 +6,7 @@
   forward every call to the wrapped ordinary handle. No existing unit
   was modified to admit them: they use only the public interface
   sections of Sql.Client, Sql.Pool, Sql.Driver and Sql.Types. This is
-  the miniature of the POST-O1..O5 architecture (observed-only
+  the same architecture used by Sql.Observability (observed-only
   concrete code wrapping the ordinary implementation): the real
   TSqlObservedPool/TSqlObservedConnection follow the same shape with
   real observation events around the forwarded calls.
@@ -14,7 +14,7 @@
   The wrappers use containment rather than inheritance because the
   pinned compiler does not resolve overload-group overrides declared
   in a unit built against the cached interface (see the toolchain
-  note in source_proof/). Calls to overload-group members route
+  note in the adjacent source examples). Calls to overload-group members route
   through the base static type — the same AsCommands idiom the
   library's own suites use at every CreateCommandSet call site. The
   inheritance shape itself is proved by source_proof/, which builds

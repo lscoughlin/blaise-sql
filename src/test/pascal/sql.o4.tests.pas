@@ -1,12 +1,12 @@
-{ POST-O4 observed command-set tests (card POST-O4).
+{ blaise-sql — observed command-set tests.
 
-  Covers the observed command-set factory in Sql.Observability: the
-  factory captures the selected observer and rejects nil handles, and
-  the wrapper emits exactly one sooCommandSet start/finish pair per
-  Exec after the commit decision or recovery. Suites drive the factory
-  directly through ordinary owner handles (direct, pool checkout and
-  transaction), which is the POST-O0 parallel-development seam: the
-  connection-side CreateCommandSet one-liners belong to POST-O2/O3.
+  Covers the observed command-set factory in Sql.Observability: the factory
+  captures the selected observer and rejects nil handles, and the wrapper emits
+  exactly one sooCommandSet start/finish pair per Exec after the commit
+  decision or recovery. Suites drive the factory directly through ordinary
+  owner handles (direct, pool checkout and transaction), which is the
+  observed-owner path: connection-side CreateCommandSet calls route through
+  observed owners.
 
   Cases: owned and joined success, named savepoint recovery, preflight
   rejection, partial failure, cancellation, lost commit
@@ -15,8 +15,8 @@
   completion, state pairing, batch folding, empty submission,
   abandonment without Exec, and throwing-observer isolation. Every
   failure case asserts the original result or error plus the public
-  set outcome. Suite registration belongs to the coordinator
-  (POST-O6); this unit self-registers like the other suites. }
+  set outcome. Suite registration belongs to the test suite
+  (the registered test suite); this unit self-registers like the other suites. }
 
 unit Sql.O4.Tests;
 

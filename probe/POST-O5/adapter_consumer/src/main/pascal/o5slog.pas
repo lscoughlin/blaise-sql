@@ -1,13 +1,12 @@
-{ POST-O5 Slog adapter example (card POST-O5, over merged POST-O1).
+{ Structured-log adapter example for SQL observations.
 
   Unit Sql.O5.Slog maps SQL observation payloads onto Slog-shaped log
   entries without depending on any Slog package: the level table, the
   scope name, the entry text shape and the recording sink below are the
   example, and the Slog.Api wiring is one constructor call per entry
-  (see probe/POST-O5/README.adoc). The mapping consumes only the
-  POST-O1 contract (records, TSqlObserver, the dispatch helper and the
-  result builders), so it keeps working unchanged once POST-O2..O4 add
-  event emission: every rule below is driven by payloads the contract
+  . The mapping consumes only the
+  Sql.Observability contract (records, TSqlObserver, the dispatch helper and the
+  result builders), so it is independent of which observed objects emit events: every rule below is driven by payloads the contract
   already publishes.
 
   Level table (mirrors Slog.Api TLogLevel):
@@ -34,7 +33,7 @@
 { Installed-package mirror of src/test/pascal/sql.o5.slog.pas:
   identical mapping rules, renamed unit for the consumer build over
   installed blaise-sql. The Slog.Api wiring (one constructor call per
-  entry) is shown in probe/POST-O5/README.adoc. }
+  entry) is shown by the constructors in this unit. }
 
 unit O5Slog;
 

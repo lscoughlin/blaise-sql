@@ -1,13 +1,13 @@
-{ POST-O1 contract tests (card POST-O1).
+{ blaise-sql — observability contract tests.
 
   Covers the Sql.Observability contract revision, the default observer
   callbacks, the factory nil-observer rejection, forwarding through
   the observed wrappers onto a scripted fake driver, the observed-only
   dispatch helper (nil-state completion, observer/state lifetime,
   exactly-once completion, callback exception isolation), the error
-  mapping, and the recording/throwing fixtures the parallel cards
-  reuse. Suite registration belongs to the coordinator (POST-O6); this
-  unit self-registers and is pulled in once the coordinator lists it in
+  mapping, and the recording/throwing fixtures the other observability suites
+  reuse. The suite self-registers during initialization; this
+  unit self-registers and is pulled in once the test suite lists it in
   Test.Registry. }
 
 unit Sql.O1.Tests;

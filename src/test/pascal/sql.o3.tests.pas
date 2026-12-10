@@ -1,15 +1,13 @@
-{ POST-O3 pool observation tests (card POST-O3, over merged POST-O1).
+{ blaise-sql — observed-pool tests.
 
-  Covers the observed pool implementation: explicit acquisition events
-  and snapshots, contention with a size-one pool, wait timeout,
-  cancellation, close during physical open, reset failure, retire and
-  drain, revision ordering with balanced counts after quiescence, a
-  throwing observer preserving waiter and checkout accounting, and a
-  pooled query that owns its checkout until cursor settlement. The
-  cursor wrapper here is the interim POST-O2 handoff shape; POST-O2
-  owns the final shared handoff and POST-O6 converges them. Suite
-  registration belongs to the coordinator (POST-O6); this unit
-  self-registers like POST-O1. }
+  Covers the observed pool implementation: explicit acquisition events and
+  snapshots, contention with a size-one pool, wait timeout, cancellation, close
+  during physical open, reset failure, retire and drain, revision ordering with
+  balanced counts after quiescence, a throwing observer preserving waiter and
+  checkout accounting, and a pooled query that owns its checkout until cursor
+  settlement. The cursor wrapper uses the shared observed-row-set handoff.
+  Suite registration belongs to the test suite (the registered test suite);
+  this unit self-registers like observation.}
 
 unit Sql.O3.Tests;
 

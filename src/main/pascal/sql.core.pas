@@ -1,5 +1,5 @@
 {
-  blaise-sql — internal ownership and execution seam (card K0).
+  blaise-sql — internal ownership and execution seam.
 
   Unit Sql.Core is implementation-only: public wrappers live in Sql.Client
   and Sql.Pool, which use this unit behind their interfaces so no interface
@@ -8,14 +8,15 @@
   guard through their capability factory.
 
   Frozen here: checkout-generation guard, owner identity, immutable bound
-  argument snapshots and the guarded execution port every owner path
-  (direct connection, transaction, pool checkout, command set) funnels
-  through. Pool, transaction and command-set wiring belongs to cards
-  X1, T1, P1, C1 and C2.
+  argument snapshots and the guarded execution port every owner path (direct
+  connection, transaction, pool checkout, command set) funnels through. Pool,
+  transaction and command-set wiring belongs to implementation areas
+  direct-execution, transaction, pool, command-set and named-savepoint.
 
-  Cards S1/X1 add the shared marker lexer, user-SQL preflight, binding
+  This unit adds the shared marker lexer, user-SQL preflight, binding
   validation and the session-bound port implementation.
-}
+
+  Design context: docs/design.adoc in this repository. }
 
 unit Sql.Core;
 

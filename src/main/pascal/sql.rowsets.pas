@@ -1,17 +1,18 @@
 {
-  blaise-sql — cursor-backed row sets (card R2).
+  blaise-sql — cursor-backed row sets.
 
   Unit Sql.RowSets supplies the concrete TSqlRowSet and TSqlRowEnumerator
-  subclasses. A set streams one cursor on one L1 checkout: Columns is
-  available before the first fetch, each fetched row is snapshotted into
-  an owned TSqlImmutableRow (so a driver fetch-buffer reuse cannot change
-  a retained row), clean EOF and empty results call the terminal Finish
-  and return the checkout for reuse, and a late fetch or Finish failure
-  retires the checkout with its disposition before the original error
-  propagates. Iteration is single-use. Close and BREAK abandon unread
-  output without raising, so an already-unwinding caller exception is
-  preserved; destruction is best-effort and never raises.
-}
+  subclasses. A set streams one cursor on one checkout lease checkout: Columns
+  is available before the first fetch, each fetched row is snapshotted into an
+  owned TSqlImmutableRow (so a driver fetch-buffer reuse cannot change a
+  retained row), clean EOF and empty results call the terminal Finish and
+  return the checkout for reuse, and a late fetch or Finish failure retires the
+  checkout with its disposition before the original error propagates. Iteration
+  is single-use. Close and BREAK abandon unread output without raising, so an
+  already-unwinding caller exception is preserved; destruction is best-effort
+  and never raises.
+
+  Design context: docs/design.adoc in this repository. }
 
 unit Sql.RowSets;
 

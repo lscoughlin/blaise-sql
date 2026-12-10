@@ -90,13 +90,24 @@ explicit `TSqlOperation` (an absolute deadline) to `Query(Op)`,
 by a point in time; one deadline spans acquisition, execution and,
 for a query, the fetches.
 
+`Pool.Acquire()` uses the pool default instead: either the absolute
+`TSqlPoolOptions.DefaultOperation`, used verbatim, or — when
+`DefaultAcquireTimeoutMs >= 0` — a fresh deadline that many
+milliseconds from the `Acquire` call. `SqlCreatePool` sets the
+latter from the core configuration key `acquire_timeout_ms`.
+A pooled checkout inherits the pool's `DefaultOperation` for its
+own parameterless operations.
+
 == Prepare, bind, execute
 
 * `Prepare(Sql)` returns a reusable `TSqlStatement`. Bind by bare
   marker name — `Stmt.Bind('customer', Id)` for `:customer` — or by
-  zero-based position among distinct markers. Rebinding a name
-  replaces its value; bindings survive `Exec`/`Query`, so rebind and
-  re-run the same statement.
+  zero-based position among distinct markers. Every `Bind` (and
+  `BindTextStream`) call returns the prepared statement, so calls
+  chain: `Stmt.Bind('a', A).Bind('b', B);` then call `Exec` or
+  `Query` on the statement variable. Rebinding a name replaces its
+  value; bindings survive `Exec`/`Query`, so rebind and re-run the
+  same statement.
 * Every Blaise type has a typed overload: integers, `Boolean`,
   `Float64`, `string`, `array of Byte`, `TDecimal`, `TUuid`, dates
   and times (below), streams, JSON and XML. `SqlNull(...)` binds an
@@ -181,8 +192,13 @@ end;
 ----
 
 Pass explicit `TSqlTxOptions` for isolation / read-only instead of
-`SqlDefaultTxOptions()`. An unsupported requested guarantee is
-rejected before any user SQL runs. Do not issue `BEGIN`, `COMMIT` or
+`SqlDefaultTxOptions()`. To begin without repeating the options and
+deadline, set `Conn.DefaultTxOptions` and `Conn.DefaultOperation`
+once and call `Conn.BeginTransaction()`. A transaction records the
+operation it was created with; `Tx.Commit()` commits with that
+recorded operation, while `Tx.Commit(Op)` supplies a different one
+for that call. An unsupported requested guarantee is rejected
+before any user SQL runs. Do not issue `BEGIN`, `COMMIT` or
 savepoint SQL yourself — caller SQL is classified and transaction
 control is rejected on every path; use this API (and command sets)
 instead. If `Commit` loses its acknowledgement the outcome is
@@ -194,8 +210,8 @@ retry blindly.
 [source,pascal]
 ----
 Batch := DB.PrepareBatch('update orders set total = :total where id = :id');
-Batch.Bind('id', FirstId);  Batch.Bind('total', FirstTotal);  Batch.AddBatch();
-Batch.Bind('id', SecondId); Batch.Bind('total', SecondTotal); Batch.AddBatch();
+Batch.Bind('id', FirstId).Bind('total', FirstTotal).AddBatch();
+Batch.Bind('id', SecondId).Bind('total', SecondTotal).AddBatch();
 Results := Batch.Exec();   // Results[0], Results[1] — one per AddBatch, in order
 ----
 
@@ -391,7 +407,9 @@ present-but-invalid value, defaulting only when absent).
 
 * `max_connections` (integer >= 1) becomes the pool's
   `MaxSessions` (default 10); `named_variable_pattern` is
-  `colon`, `at` or `mustash`.
+  `colon`, `at` or `mustash`; `acquire_timeout_ms` (integer >= 0)
+  becomes the pool default for parameterless `Acquire()` calls, as
+  described under Connect.
 * In files, string values expand `${VAR}` from the environment at
   read time; an unset variable raises naming the variable — never
   a silent empty password — and no error or log prints an expanded

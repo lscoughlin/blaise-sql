@@ -1,11 +1,11 @@
-{ POST-O0 probe fake driver (canonical copy).
+{ Fake driver shared by the clean consumers.
 
   A minimal in-probe TSqlConnector/TSqlDriverSession/TSqlDriverCursor
-  used only by the POST-O1 observed consumer. It binds by echoing the
+  used only by this observed consumer. It binds by echoing the
   caller SQL and bind-order values, reports no affected rows, and opens
   an empty cursor. Both consumers link their own copy of this file so
   each stays a self-contained clean application over the installed
-  blaise-sql package; the driver surface mirrors the POST-O0 probe fake. }
+  blaise-sql package; the driver surface mirrors the baseline fake driver. }
 
 unit O1Fake;
 

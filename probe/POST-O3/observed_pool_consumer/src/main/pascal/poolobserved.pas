@@ -1,4 +1,4 @@
-{ POST-O3 external observed-pool proof.
+{ External observed-pool proof.
 
   A clean application built only against the installed blaise-sql
   package. It drives the observed pool end to end over a minimal

@@ -1,4 +1,4 @@
-{ POST-O1 external derived-observer proof.
+{ External derived-observer proof.
 
   A clean application built only against the installed blaise-sql
   package. It derives an external observer from the installed

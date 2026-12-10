@@ -1,13 +1,12 @@
 {
-  blaise-sql L1 tests: checkout lease ownership.
+  blaise-sql — checkout-lease tests.
 
   Covers one active wire operation, explicit states, revocation, lease
   retention, exactly-once settlement (one reusable return or one
   retirement per checkout), disposition on ambiguous writes, the guarded
   capability factory with refusal after revocation, generation-scoped
   cancellation, closing the parent during an active cursor, physical
-  session reuse with stale aliases and non-raising destruction.
-}
+  session reuse with stale aliases and non-raising destruction. }
 
 unit Sql.L1.Tests;
 

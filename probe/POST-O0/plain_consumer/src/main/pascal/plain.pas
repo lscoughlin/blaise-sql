@@ -1,4 +1,4 @@
-{ POST-O0 plain-only baseline consumer.
+{ Plain-only baseline consumer.
 
   A clean application built only against the installed blaise-sql
   package. It exercises the ordinary direct and pooled attachment

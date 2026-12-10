@@ -1,10 +1,9 @@
-{ POST-O0 source proof: the deriving half of the sharing shape.
+{ Source-built sharing proof: the deriving half of the sharing shape.
 
-  Built from source alongside the ordinary units (the shape POST-O1
-  uses inside the library build): P0Inherit derives from the existing
+  Built from source alongside the ordinary units (the shape used by
+  Sql.Observability inside the library build): P0Inherit derives from the existing
   TSqlCommands/TSqlConnection, and this program drives identical
-  traffic through ordinary and derived handles. Run by run_probe.sh
-  with the same pinned compiler. }
+  traffic through ordinary and derived handles. Run by the adjacent probe script with the same compiler. }
 
 program SrcProof;
 

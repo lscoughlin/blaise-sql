@@ -1,5 +1,5 @@
 {
-  blaise-sql V1 tests: Sql.Types value bodies.
+  blaise-sql — SQL value tests.
 
   Covers scalar constructors and round trips (including UInt64 bounds
   and integer overflow-shaped mismatches), Boolean/Float64/UTF-8 text,
@@ -7,8 +7,7 @@
   constructors with bind-time calendar/clock validation, typed readers
   with the Missing/NULL lookup table, strict kind checks, arrays with
   element kinds (empty, null, copies, mismatches), SqlNullArray, the
-  SqlColumn/SqlCell metadata factories and the strict AsInt64 accessor.
-}
+  SqlColumn/SqlCell metadata factories and the strict AsInt64 accessor. }
 
 unit Sql.V1.Tests;
 

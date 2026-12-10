@@ -1,7 +1,7 @@
-{ POST-O3 probe fake driver (canonical copy for this probe).
+{ Fake driver for this observed-pool consumer.
 
   A minimal in-probe TSqlConnector/TSqlDriverSession/TSqlDriverCursor
-  used only by the POST-O3 observed-pool consumer. Exec reports one
+  used only by this observed-pool consumer. Exec reports one
   affected row; every cursor streams two int64 rows (1, 2) over one
   int64 column so the consumer can prove rows-delivered and full
   consumption. The consumer links its own copy of this file so it

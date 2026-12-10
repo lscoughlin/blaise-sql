@@ -1,4 +1,4 @@
-{ O6 live equivalence consumer (card POST-O6).
+{ Live ordinary/observed equivalence consumer.
 
   A clean application over the installed `blaise-sql` and
   `blaise-sql-pgsql` packages only. It runs the same traffic through
@@ -9,11 +9,11 @@
   * pooled queries (ordinary `TSqlPool` vs `SqlCreateObservedPool`),
   * an early stream close on both sides,
   * a database error (missing table) on both sides,
-  * a command set (two inserts, exercises the POST-O6 factory wiring
+  * a command set (two inserts, exercises the observed factory wiring
     on the observed connection) and a prepared batch on both sides.
 
-  Every probe prints one deterministic `O6 live` line; the program
-  ends with `O6 live done failed=0` and exits non-zero otherwise.
+  Every probe prints one deterministic live result line; the program
+  reports success only when all ordinary and observed results match.
   Connection from the environment (same names as the live suites):
   BLAISE_PGSQL_HOST/PORT/USER/PASSWORD/DB. }
 

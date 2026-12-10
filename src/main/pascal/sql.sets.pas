@@ -1,5 +1,5 @@
 {
-  blaise-sql — command sets and named savepoints (cards C1, C2).
+  blaise-sql — command sets and named savepoints.
 
   Unit Sql.Sets implements the single-owner, single-use command-set
   engine shared by the pool, connection and transaction factories in
@@ -20,7 +20,8 @@
   raising and stays readable after Close. EFiberCancelled is
   preserved. Named sets establish the exact savepoint before the
   factory returns and recover through rollback-to/release.
-}
+
+  Design context: docs/design.adoc in this repository. }
 
 unit Sql.Sets;
 

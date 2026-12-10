@@ -1,13 +1,12 @@
 {
-  blaise-sql K0 contract tests.
+  blaise-sql — public-contract tests.
 
-  Proves the scaffold compiles against the design surface and freezes the
-  K0-owned seams: pattern/option plumbing, lease-guard revocation, owner
-  identity, snapshot records, driver-hook signatures, the optional batch
-  hook default, class-typed factories, enumerator mechanics and the
+  Proves the scaffold compiles against the design surface and freezes the core
+  contract-owned seams: pattern/option plumbing, lease-guard revocation, owner
+  identity, snapshot records, driver-hook signatures, the optional batch hook
+  default, class-typed factories, enumerator mechanics and the
   error/disposition vocabulary. Leaf behavior (values, rows, bindings,
-  execution, pooling, sets) is asserted by its owning card's suite.
-}
+  execution, pooling, sets) is asserted by its dedicated test suite.}
 
 unit Sql.K0.Tests;
 
