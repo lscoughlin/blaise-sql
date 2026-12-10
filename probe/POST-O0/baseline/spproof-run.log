@@ -1,5 +1,0 @@
-P0 srcproof exec direct affected=0
-P0 srcproof exec observed-direct affected=0
-P0 srcproof exec pool affected=0
-P0 srcproof exec observed-pool affected=0
-P0 srcproof done failed=0

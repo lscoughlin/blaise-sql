@@ -257,6 +257,7 @@ type
       the latest emitted snapshot revision. }
     function PoolId: Int64;
     function Revision: Int64;
+    function GetDefaultOperation: TSqlOperation; override;
     function Acquire(const AOp: TSqlOperation): TSqlConnection;
       overload; virtual;
     { Acquire with the retained pool's default operation. }
@@ -700,8 +701,11 @@ function NewObservedCommandSet(AInner: TSqlCommandSet;
   const APoolName: string): TSqlCommandSet;
 
 function SqlConnectObserved(AConnector: TSqlConnector;
+  AObserver: TSqlObserver;
+  const ATarget: TSqlObservationTarget): TSqlConnection; overload;
+function SqlConnectObserved(AConnector: TSqlConnector;
   const AOp: TSqlOperation; AObserver: TSqlObserver;
-  const ATarget: TSqlObservationTarget): TSqlConnection;
+  const ATarget: TSqlObservationTarget): TSqlConnection; overload;
 
 function SqlCreateObservedPool(AConnector: TSqlConnector;
   const AOptions: TSqlPoolOptions; AObserver: TSqlObserver;
@@ -1502,6 +1506,11 @@ begin
       AcqScope.Free();
     end;
   end;
+end;
+
+function TSqlObservedPool.GetDefaultOperation: TSqlOperation;
+begin
+  Result := FPool.AcquireOperationForDefault();
 end;
 
 function TSqlObservedPool.Acquire(
@@ -2929,6 +2938,14 @@ function NewObservedCommandSet(AInner: TSqlCommandSet;
 begin
   Result := TSqlObservedCommandSet.Create(AInner, AObserver, ATarget,
     APoolName);
+end;
+
+function SqlConnectObserved(AConnector: TSqlConnector;
+  AObserver: TSqlObserver;
+  const ATarget: TSqlObservationTarget): TSqlConnection;
+begin
+  Result := SqlConnectObserved(AConnector, SqlNoDeadline(), AObserver,
+    ATarget);
 end;
 
 function SqlConnectObserved(AConnector: TSqlConnector;

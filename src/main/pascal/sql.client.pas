@@ -334,6 +334,11 @@ type
   TSqlTransaction = class;
 
   TSqlCommands = class
+  protected
+    { The operation parameterless overloads on this owner use.
+      Connection: its DefaultOperation. Transaction: the operation
+      it was created with. Pool: the pool default. Base: no deadline. }
+    function GetDefaultOperation: TSqlOperation; virtual;
   public
     { FX3 (lsc/plan/sql-fix/fixes.adoc): the two shorter forms are
       concrete and delegate to the full form, so a subclass that
@@ -352,9 +357,17 @@ type
     function PrepareBatch(const ASql: string): TBatchStatement;
       virtual; abstract;
     function Exec(const ASql: string; const AParams: array of TSqlParam;
-      const AOp: TSqlOperation): TSqlCommandResult; virtual; abstract;
+      const AOp: TSqlOperation): TSqlCommandResult; overload;
+      virtual; abstract;
+    { One-shot with this owner's default operation. }
+    function Exec(const ASql: string; const AParams: array of TSqlParam):
+      TSqlCommandResult; overload;
     function Query(const ASql: string; const AParams: array of TSqlParam;
-      const AOp: TSqlOperation): TSqlRowSet; virtual; abstract;
+      const AOp: TSqlOperation): TSqlRowSet; overload;
+      virtual; abstract;
+    { One-shot with this owner's default operation. }
+    function Query(const ASql: string; const AParams: array of TSqlParam):
+      TSqlRowSet; overload;
   end;
 
   { One exclusive checkout: either a pooled borrow or a directly opened
@@ -381,7 +394,14 @@ type
       write FDefaultTxOptions;
     { Begin with this connection's DefaultTxOptions and
       DefaultOperation; the transaction remembers that operation. }
+    function GetDefaultOperation: TSqlOperation; override;
     function BeginTransaction: TSqlTransaction; overload;
+    { Begin with default tx options and the given operation. }
+    function BeginTransaction(const AOp: TSqlOperation): TSqlTransaction;
+      overload;
+    { Begin with the given tx options and the default operation. }
+    function BeginTransaction(const AOptions: TSqlTxOptions):
+      TSqlTransaction; overload;
     function BeginTransaction(const AOptions: TSqlTxOptions;
       const AOp: TSqlOperation): TSqlTransaction; overload;
       virtual; abstract;
@@ -412,16 +432,21 @@ type
     procedure SetBeginOperation(const AOp: TSqlOperation);
     function Capability(
       AFactory: TSqlCapabilityFactory): TSqlCapability; virtual; abstract;
+    function GetDefaultOperation: TSqlOperation; override;
     { Commit using the operation this transaction was created with. }
     procedure Commit; overload;
+    { Roll back using the operation this transaction was created with. }
+    procedure Rollback; overload;
     procedure Commit(const AOp: TSqlOperation); overload;
       virtual; abstract;
-    procedure Rollback(const AOp: TSqlOperation); virtual; abstract;
+    procedure Rollback(const AOp: TSqlOperation); overload;
+      virtual; abstract;
     procedure Close; virtual; abstract;
   end;
 
+function SqlConnect(AConnector: TSqlConnector): TSqlConnection; overload;
 function SqlConnect(AConnector: TSqlConnector;
-  const AOp: TSqlOperation): TSqlConnection;
+  const AOp: TSqlOperation): TSqlConnection; overload;
 
 implementation
 
@@ -740,6 +765,11 @@ begin
     'blaise-sql', AWhat, '', 0, sdUsable);
 end;
 
+function SqlConnect(AConnector: TSqlConnector): TSqlConnection;
+begin
+  Result := SqlConnect(AConnector, SqlNoDeadline());
+end;
+
 function SqlConnect(AConnector: TSqlConnector;
   const AOp: TSqlOperation): TSqlConnection;
 var
@@ -767,19 +797,63 @@ begin
   Commit(FBeginOperation);
 end;
 
+procedure TSqlTransaction.Rollback;
+begin
+  Rollback(FBeginOperation);
+end;
+
+function TSqlCommands.GetDefaultOperation: TSqlOperation;
+begin
+  Result := SqlNoDeadline();
+end;
+
+function TSqlConnection.GetDefaultOperation: TSqlOperation;
+begin
+  Result := FDefaultOperation;
+end;
+
+function TSqlTransaction.GetDefaultOperation: TSqlOperation;
+begin
+  Result := FBeginOperation;
+end;
+
+function TSqlConnection.BeginTransaction(
+  const AOp: TSqlOperation): TSqlTransaction;
+begin
+  Result := BeginTransaction(FDefaultTxOptions, AOp);
+end;
+
+function TSqlConnection.BeginTransaction(
+  const AOptions: TSqlTxOptions): TSqlTransaction;
+begin
+  Result := BeginTransaction(AOptions, FDefaultOperation);
+end;
+
+function TSqlCommands.Exec(const ASql: string;
+  const AParams: array of TSqlParam): TSqlCommandResult;
+begin
+  Result := Exec(ASql, AParams, GetDefaultOperation());
+end;
+
+function TSqlCommands.Query(const ASql: string;
+  const AParams: array of TSqlParam): TSqlRowSet;
+begin
+  Result := Query(ASql, AParams, GetDefaultOperation());
+end;
+
 { FX3 delegating forms: see the TSqlCommands declaration. An empty
   savepoint name here means the unnamed form; a subclass that only
   overrides the full form decides how to treat it (the direct and
   pooled handles override all three and never inherit this path). }
 function TSqlCommands.CreateCommandSet: TSqlCommandSet;
 begin
-  Result := CreateCommandSet('', SqlNoDeadline());
+  Result := CreateCommandSet('', GetDefaultOperation());
 end;
 
 function TSqlCommands.CreateCommandSet(
   const ASavepointName: string): TSqlCommandSet;
 begin
-  Result := CreateCommandSet(ASavepointName, SqlNoDeadline());
+  Result := CreateCommandSet(ASavepointName, GetDefaultOperation());
 end;
 
 constructor TSqlCapability.Create(AGuard: TSqlLeaseGuard);
@@ -1782,7 +1856,7 @@ begin
   RequireIdle('create-command-set');
   RequireNoTx('create-command-set');
   Lease := TSqlDirectSetLease.Create(Self);
-  Result := NewCommandSet(Lease, FOwner, '', SqlNoDeadline());
+  Result := NewCommandSet(Lease, FOwner, '', DefaultOperation);
 end;
 
 function TSqlDirectConnection.CreateCommandSet(
@@ -1798,7 +1872,7 @@ begin
   RequireNoTx('create-command-set');
   Lease := TSqlDirectNamedSetLease.Create(Self, ASavepointName);
   Result := NewCommandSet(Lease, FOwner, ASavepointName,
-    SqlNoDeadline());
+    DefaultOperation);
 end;
 
 function TSqlDirectConnection.CreateCommandSet(
@@ -2260,7 +2334,7 @@ var
 begin
   CheckUsable('create-command-set');
   Lease := TSqlDirectJoinedLease.Create(Self, '');
-  Result := NewCommandSet(Lease, FOwner, '', SqlNoDeadline());
+  Result := NewCommandSet(Lease, FOwner, '', BeginOperation);
 end;
 
 function TSqlDirectTransaction.CreateCommandSet(
@@ -2274,7 +2348,7 @@ begin
   CheckUsable('create-command-set');
   Lease := TSqlDirectJoinedLease.Create(Self, ASavepointName);
   Result := NewCommandSet(Lease, FOwner, ASavepointName,
-    SqlNoDeadline());
+    BeginOperation);
 end;
 
 function TSqlDirectTransaction.CreateCommandSet(

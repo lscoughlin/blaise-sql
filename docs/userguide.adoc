@@ -84,11 +84,15 @@ begin
 end;
 ----
 
-`SqlNoDeadline()` is the parameterless operation policy. Pass an
-explicit `TSqlOperation` (an absolute deadline) to `Query(Op)`,
-`Exec(Op)`, `Pool.Acquire(Op)` and friends when the work must finish
-by a point in time; one deadline spans acquisition, execution and,
-for a query, the fetches.
+`TSqlOperation` is always optional: every public operation in this
+guide has a form without one, and that form uses the owner's default
+(connection `DefaultOperation`, a transaction's creation operation,
+or the pool default described next). `SqlNoDeadline()` is the
+parameterless operation policy. Pass an explicit `TSqlOperation`
+(an absolute deadline) to `Query(Op)`, `Exec(Op)`,
+`Pool.Acquire(Op)` and friends when the work must finish by a point
+in time; one deadline spans acquisition, execution and, for a
+query, the fetches.
 
 `Pool.Acquire()` uses the pool default instead: either the absolute
 `TSqlPoolOptions.DefaultOperation`, used verbatim, or — when

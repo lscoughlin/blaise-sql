@@ -1,9 +1,0 @@
-P0 mixed exec direct affected=0
-P0 mixed query direct rows=0
-P0 mixed exec observed-direct affected=0
-P0 mixed exec pool affected=0
-P0 mixed query pool rows=0
-P0 mixed exec observed-pool affected=0
-P0 mixed exec checkout affected=0
-P0 mixed exec observed-checkout affected=0
-P0 mixed done failed=0

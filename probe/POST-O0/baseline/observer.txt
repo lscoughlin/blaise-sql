@@ -1,2 +1,0 @@
-observer_symbol_hits=0
-observer_patterns=observability|tsqlobserv|sqlobserv

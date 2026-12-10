@@ -21,6 +21,7 @@ type
   TT1TransactionTests = class(TTestCase)
   published
     procedure TestBeginTransactionDefaultsAndCommitOp;
+    procedure TestOpOptionalOverloads;
     procedure TestBeginCapturesPattern;
     procedure TestOptionsPassThrough;
     procedure TestCommitAndParentReuse;
@@ -102,6 +103,58 @@ begin
         S.LastOp.HasDeadline and (S.LastOp.DeadlineNs = 424242));
     finally
       Tx.Free();
+    end;
+  finally
+    CloseDirect(Fake, DB);
+  end;
+end;
+
+{ Op is optional everywhere: one-shot Exec without an operation
+  uses the connection default, BeginTransaction(Op) uses default tx
+  options, Rollback() uses the creation operation, a named command
+  set is created with the owner default, and WaitDrained() needs no
+  operation. }
+procedure TT1TransactionTests.TestOpOptionalOverloads;
+var
+  Fake: TSqlFakeConnector;
+  DB: TSqlConnection;
+  Tx: TSqlTransaction;
+  S: TSqlFakeSession;
+  Cmds: TSqlCommandSet;
+  Pool: TSqlPool;
+  Res: TSqlCommandResult;
+begin
+  OpenDirect(Fake, DB);
+  try
+    DB.DefaultOperation := SqlDeadline(555);
+    Res := DB.Exec('update t set a = 1', ZeroParamsShim());
+    S := Fake.LastSession();
+    AssertTrue('one-shot exec used connection default',
+      S.LastOp.HasDeadline and (S.LastOp.DeadlineNs = 555));
+    Tx := DB.BeginTransaction(SqlDeadline(557));
+    try
+      AssertTrue('begin with op only remembered it',
+        Tx.BeginOperation.DeadlineNs = 557);
+      Tx.Rollback();
+      AssertTrue('rollback used creation op',
+        S.LastOp.DeadlineNs = 557);
+      AssertTrue('tx rolled back', Tx.State = stRolledBack);
+    finally
+      Tx.Free();
+    end;
+    DB.DefaultOperation := SqlDeadline(559);
+    Cmds := DB.CreateCommandSet('sp_op');
+    try
+      AssertTrue('named set created with owner default',
+        S.LastOp.DeadlineNs = 559);
+    finally
+      Cmds.Free();
+    end;
+    Pool := PoolOfSize(Fake, 1);
+    try
+      AssertTrue('wait drained without op', Pool.WaitDrained());
+    finally
+      Pool.Free();
     end;
   finally
     CloseDirect(Fake, DB);

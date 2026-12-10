@@ -77,6 +77,7 @@ type
     { Pool-owned convenience factories. Each execution checks out one
       physical session and returns it afterwards. Acquire stays
       virtual so test doubles can override it. }
+    function GetDefaultOperation: TSqlOperation; override;
     function Acquire(const AOp: TSqlOperation): TSqlConnection;
       overload; virtual;
     { Acquire with the pool's default operation (see options). }
@@ -107,6 +108,9 @@ type
       discarded. Returns True when drained, False when the operation
       deadline expires first. }
     function WaitDrained(const AOp: TSqlOperation): Boolean;
+      overload;
+    { Wait with the pool's default operation. }
+    function WaitDrained: Boolean; overload;
   end;
 
 function SqlDefaultPoolOptions: TSqlPoolOptions;
@@ -818,6 +822,11 @@ begin
   Result.DefaultOperation := FOptions.DefaultOperation;
 end;
 
+function TSqlPool.GetDefaultOperation: TSqlOperation;
+begin
+  Result := AcquireOperationForDefault();
+end;
+
 function TSqlPool.AcquireOperationForDefault: TSqlOperation;
 begin
   if FOptions.DefaultAcquireTimeoutMs >= 0 then
@@ -836,9 +845,9 @@ function TSqlPool.CreateCommandSet: TSqlCommandSet;
 var
   Lease: TSqlPooledSetLease;
 begin
-  Lease := TSqlPooledSetLease.Create(Self, False, SqlNoDeadline(),
+  Lease := TSqlPooledSetLease.Create(Self, False, AcquireOperationForDefault(),
     '');
-  Result := NewCommandSet(Lease, FOwner, '', SqlNoDeadline());
+  Result := NewCommandSet(Lease, FOwner, '', AcquireOperationForDefault());
 end;
 
 function TSqlPool.CreateCommandSet(
@@ -849,10 +858,10 @@ begin
   { Named overloads reject an empty name up front (and enforce
     the portable length limit) with zero driver calls. }
   SqlCheckSavepointName(ASavepointName);
-  Lease := TSqlPooledSetLease.Create(Self, True, SqlNoDeadline(),
+  Lease := TSqlPooledSetLease.Create(Self, True, AcquireOperationForDefault(),
     ASavepointName);
   Result := NewCommandSet(Lease, FOwner, ASavepointName,
-    SqlNoDeadline());
+    AcquireOperationForDefault());
 end;
 
 function TSqlPool.CreateCommandSet(const ASavepointName: string;
@@ -999,6 +1008,11 @@ end;
 { Wait until no checkout is outstanding: every acquired session
   has been returned for reuse or discarded. Idle sessions do not
   block the drain. }
+function TSqlPool.WaitDrained: Boolean;
+begin
+  Result := WaitDrained(AcquireOperationForDefault());
+end;
+
 function TSqlPool.WaitDrained(const AOp: TSqlOperation): Boolean;
 var
   HasDeadline: Boolean;
@@ -1348,7 +1362,7 @@ begin
   RequireIdle('create-command-set');
   RequireNoTx('create-command-set');
   Lease := TSqlPooledSetLease.CreateForConn(Self, '');
-  Result := NewCommandSet(Lease, FOwner, '', SqlNoDeadline());
+  Result := NewCommandSet(Lease, FOwner, '', DefaultOperation);
 end;
 
 function TSqlPooledConnection.CreateCommandSet(
@@ -1364,7 +1378,7 @@ begin
   RequireNoTx('create-command-set');
   Lease := TSqlPooledSetLease.CreateForConn(Self, ASavepointName);
   Result := NewCommandSet(Lease, FOwner, ASavepointName,
-    SqlNoDeadline());
+    DefaultOperation);
 end;
 
 function TSqlPooledConnection.CreateCommandSet(
@@ -1837,7 +1851,7 @@ var
 begin
   CheckUsable('create-command-set');
   Lease := TSqlPooledJoinedLease.Create(Self, '');
-  Result := NewCommandSet(Lease, FOwner, '', SqlNoDeadline());
+  Result := NewCommandSet(Lease, FOwner, '', BeginOperation);
 end;
 
 function TSqlPooledTransaction.CreateCommandSet(
@@ -1851,7 +1865,7 @@ begin
   CheckUsable('create-command-set');
   Lease := TSqlPooledJoinedLease.Create(Self, ASavepointName);
   Result := NewCommandSet(Lease, FOwner, ASavepointName,
-    SqlNoDeadline());
+    BeginOperation);
 end;
 
 function TSqlPooledTransaction.CreateCommandSet(

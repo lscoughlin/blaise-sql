@@ -1,5 +1,0 @@
-core_sha=fff03382e4b825f5592ea141a9cf145df280ed16
-core_desc=fff0338 sql/Z2-followup
-driver_desc=driver sql/integration 4455933 (parent 02fd4d4)
-pasbuild=[INFO] PasBuild 1.11.1 - Born 2026-11-30. Raised by Graeme Geldenhuys. [INFO] Compiler: FPC (fpc) 
-blaise=Error: --source is required Blaise Compiler v0.17.0-SNAPSHOT 
