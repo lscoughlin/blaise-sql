@@ -1,27 +1,23 @@
-{
-  blaise-sql — pooled leases (cards K0, P1).
+{ blaise-sql — shareable connection pool.
 
-  Unit Sql.Pool publishes the pool options and the shareable TSqlPool
-  subclass of TSqlCommands. One pool uses one configured connector and
-  authentication identity; every new checkout starts with the pool's
-  configured named-variable pattern, including when a physical session
-  is reused.
+  Unit Sql.Pool publishes TSqlPoolOptions and TSqlPool. One pool uses one
+  connector and authentication identity, bounds the number of physical
+  sessions, resets returned sessions when safe and retires sessions that
+  cannot be proved reusable. Every checkout starts with the configured
+  named-variable pattern, including when a physical session is reused.
 
-  Card P1 owns the implementation: bounded creation under one
-  monotonic budget, idle/reset/retire states, FIFO waiter handoff,
-  shutdown and drained wait. The shared mutex guards accounting only;
-  connect, reset and retire run outside it. Waiter handoff builds on
-  the lock-based TBlockingQueue<T> (close wakes all waiters; a closed
-  queue drains before reporting empty). Cancellation follows the
-  delivered-once EFiberCancelled rule with NonCancellable bounded
-  cleanup.
+  Pool creation and reset/retire work occur outside the accounting
+  mutex. Waiters are handed sessions in order, closing wakes all waiters,
+  and cancellation cannot lose or duplicate a reserved session. A pooled
+  connection keeps one exclusive physical session for one checkout.
 
-  A pooled connection keeps one exclusive physical session and mints
-  a fresh L1 checkout per use generation, so row sets (R2), leases
-  (L1) and transactions (T1) all run on the same ownership graph.
-  Closing a connection with a live cursor retires the session;
-  closing after clean completion resets it for reuse.
-}
+  Acquire(AOp) takes an explicit operation. The parameterless Acquire
+  overload uses TSqlPoolOptions.DefaultOperation, or a deadline freshly
+  computed from DefaultAcquireTimeoutMs when that option is non-negative.
+  A pooled checkout inherits the pool default operation for its own
+  parameterless operations.
+
+  Design context: docs/design.adoc. Application use: docs/userguide.adoc. }
 
 unit Sql.Pool;
 
@@ -35,6 +31,14 @@ type
   TSqlPoolOptions = record
     NamedVariablePattern: TSqlNamedVariablePattern;
     MaxSessions: Int;
+    { Default operation for the parameterless Acquire: used verbatim
+      when DefaultAcquireTimeoutMs is negative (the default). }
+    DefaultOperation: TSqlOperation;
+    { When >= 0, Acquire() builds a fresh deadline this many
+      milliseconds from the call instead of using DefaultOperation
+      (an absolute operation stored in options would expire while
+      the pool lives). Set from config key acquire_timeout_ms. }
+    DefaultAcquireTimeoutMs: Int64;
   end;
 
   { Shareable subclass of TSqlCommands. The pool is the object intended
@@ -73,7 +77,12 @@ type
     { Pool-owned convenience factories. Each execution checks out one
       physical session and returns it afterwards. Acquire stays
       virtual so test doubles can override it. }
-    function Acquire(const AOp: TSqlOperation): TSqlConnection; virtual;
+    function Acquire(const AOp: TSqlOperation): TSqlConnection;
+      overload; virtual;
+    { Acquire with the pool's default operation (see options). }
+    function Acquire: TSqlConnection; overload;
+    { The operation Acquire() will use, built fresh at call time. }
+    function AcquireOperationForDefault: TSqlOperation;
     function CreateCommandSet: TSqlCommandSet; overload; override;
     function CreateCommandSet(const ASavepointName: string): TSqlCommandSet;
       overload; override;
@@ -371,6 +380,8 @@ function SqlDefaultPoolOptions: TSqlPoolOptions;
 begin
   Result.NamedVariablePattern := ColonPrefix;
   Result.MaxSessions := 10;
+  Result.DefaultOperation := SqlNoDeadline();
+  Result.DefaultAcquireTimeoutMs := -1;
 end;
 
 procedure SwallowException(E: Exception);
@@ -802,6 +813,23 @@ end;
 function TSqlPool.Acquire(const AOp: TSqlOperation): TSqlConnection;
 begin
   Result := TSqlPooledConnection.Create(Self, AcquireSession(AOp));
+  { A pooled checkout inherits the pool's default operation for its
+    own parameterless calls (BeginTransaction). }
+  Result.DefaultOperation := FOptions.DefaultOperation;
+end;
+
+function TSqlPool.AcquireOperationForDefault: TSqlOperation;
+begin
+  if FOptions.DefaultAcquireTimeoutMs >= 0 then
+    Result := SqlDeadline(MonotonicNowNs() +
+      FOptions.DefaultAcquireTimeoutMs * Int64(1000000))
+  else
+    Result := FOptions.DefaultOperation;
+end;
+
+function TSqlPool.Acquire: TSqlConnection;
+begin
+  Result := Acquire(AcquireOperationForDefault());
 end;
 
 function TSqlPool.CreateCommandSet: TSqlCommandSet;
@@ -1292,6 +1320,7 @@ begin
   RequireNoTx('begin');
   FSession.BeginTx(AOptions, AOp);
   Tx := TSqlPooledTransaction.Create(Self, FPattern);
+  Tx.SetBeginOperation(AOp);
   FTx := Tx;
   { The session is now transaction-owned: row sets closing on the
     live checkout settle without resetting it. }

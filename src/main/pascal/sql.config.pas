@@ -1,22 +1,20 @@
-{
-  blaise-sql — driver registry and TOML configuration (cards C1-C3).
+{ blaise-sql — driver registry and TOML configuration.
 
-  Unit Sql.Config owns the process-wide driver registry (factories
-  only, no configuration state), the TConfiguration model over
-  [datasource.<name>] TOML sections, TPoolConfig (a flat
-  string map; keys exactly as in the file) and SqlCreatePool.
+  Unit Sql.Config owns the process-wide driver registry (factories only,
+  no configuration state), the TConfiguration model over
+  [datasource.<name>] TOML sections, TPoolConfig (a flat string map whose
+  keys are exactly as in the file) and the SqlCreatePool factories.
 
-  The core never interprets driver keys. Core-owned keys consumed
-  for every driver by SqlCreatePool: max_connections (>= 1, default
-  from SqlDefaultPoolOptions) and named_variable_pattern
-  (colon|at|mustash). A factory rejects keys it cannot honour when
-  CreateConnector runs (C3 contract; first real validator is the
-  PostgreSQL factory).
+  The core never interprets driver keys. Core-owned keys consumed for
+  every driver by SqlCreatePool are max_connections (>= 1),
+  named_variable_pattern (colon|at|mustash) and acquire_timeout_ms
+  (>= 0). Connection factories reject keys they cannot honour.
 
-  Secrets: env-var expansion runs at read time and fails closed
-  naming the variable and section.key. Expanded values live in the
-  map; nothing here logs them or dumps them via ToString.
-}
+  Environment-variable expansion in string values runs at read time and
+  fails closed, naming the variable and section.key. Expanded values live
+  in the map; configuration errors do not log them.
+
+  Design context: docs/design.adoc. Application use: docs/userguide.adoc. }
 
 unit Sql.Config;
 
@@ -431,7 +429,8 @@ begin
     begin
       K := Keys[I];
       if (K = 'type') or (K = 'max_connections') or
-        (K = 'named_variable_pattern') then
+        (K = 'named_variable_pattern') or
+        (K = 'acquire_timeout_ms') then
         Continue;
       Found := False;
       for J := 0 to High(AKnown) do
@@ -580,6 +579,13 @@ begin
     raise SqlConfigError('"max_connections" must be at least 1');
   end;
   Options.MaxSessions := MaxConn;
+  Options.DefaultAcquireTimeoutMs :=
+    APoolConfig.GetInt('acquire_timeout_ms', -1);
+  if Options.DefaultAcquireTimeoutMs < -1 then
+  begin
+    Connector.Free();
+    raise SqlConfigError('"acquire_timeout_ms" must be -1 or greater');
+  end;
   Pattern := APoolConfig.GetString('named_variable_pattern', '');
   if Pattern = 'colon' then
     Options.NamedVariablePattern := ColonPrefix

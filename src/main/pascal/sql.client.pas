@@ -1,13 +1,21 @@
-{
-  blaise-sql — public commands and handles (card K0).
+{ blaise-sql — public commands and handles.
 
-  Unit Sql.Client publishes the class-typed factories, command set, row
-  set, rows, both enumerator classes, the connector-owned checkout types
-  and the guarded capability base. Bodies belong to the leaf cards
-  (S1, S2, X1, T1, C1, C2 own execution; R1, R2 own rows and row sets);
-  every stub raises ESqlNotImplemented. The three one-line delegations
-  (default indexer, both Close methods) are real.
-}
+  Unit Sql.Client publishes the public command factories, prepared and
+  batch statements, command sets, row sets, rows, value/row enumerators,
+  direct connections, transactions, guarded capabilities and SqlConnect.
+
+  Prepared-statement Bind methods and BindTextStream return the prepared
+  statement so calls can be chained. AddBatch is declared on the prepared
+  statement so a chain can queue a batch entry; its base implementation
+  rejects non-batch statements, while TBatchStatement performs the queue
+  snapshot and clear.
+
+  A connection carries DefaultOperation and DefaultTxOptions for its
+  parameterless BeginTransaction overload. A transaction records the
+  operation supplied when it was created, and its parameterless Commit
+  overload uses that recorded operation.
+
+  Design context: docs/design.adoc. Application use: docs/userguide.adoc. }
 
 unit Sql.Client;
 
@@ -192,66 +200,71 @@ type
       in bind order. Rebasing, AddBatch and command-set Add all build on
       this; rebinding afterwards leaves the snapshot intact. }
     function Snapshot: TSqlStatementSnapshot;
-    procedure Bind(APosition: Int; const AValue: TSqlValue); overload;
-    procedure Bind(APosition: Int; const AValues: array of string); overload;
-    procedure Bind(const AName: string; const AValues: array of string);
+    function Bind(APosition: Int; const AValue: TSqlValue): TSqlPreparedStatement; overload;
+    function Bind(APosition: Int; const AValues: array of string): TSqlPreparedStatement; overload;
+    function Bind(const AName: string; const AValues: array of string): TSqlPreparedStatement;
       overload;
-    procedure Bind(APosition: Int; const AValues: array of Boolean); overload;
-    procedure Bind(const AName: string; const AValues: array of Boolean);
+    function Bind(APosition: Int; const AValues: array of Boolean): TSqlPreparedStatement; overload;
+    function Bind(const AName: string; const AValues: array of Boolean): TSqlPreparedStatement;
       overload;
-    procedure Bind(APosition: Int; const AValues: array of Int64); overload;
-    procedure Bind(const AName: string; const AValues: array of Int64);
+    function Bind(APosition: Int; const AValues: array of Int64): TSqlPreparedStatement; overload;
+    function Bind(const AName: string; const AValues: array of Int64): TSqlPreparedStatement;
       overload;
-    procedure Bind(APosition: Int; const AValues: array of UInt64); overload;
-    procedure Bind(const AName: string; const AValues: array of UInt64);
+    function Bind(APosition: Int; const AValues: array of UInt64): TSqlPreparedStatement; overload;
+    function Bind(const AName: string; const AValues: array of UInt64): TSqlPreparedStatement;
       overload;
-    procedure Bind(APosition: Int; const AValues: array of Float64); overload;
-    procedure Bind(const AName: string; const AValues: array of Float64);
+    function Bind(APosition: Int; const AValues: array of Float64): TSqlPreparedStatement; overload;
+    function Bind(const AName: string; const AValues: array of Float64): TSqlPreparedStatement;
       overload;
-    procedure Bind(APosition: Int; const AValues: array of TDecimal); overload;
-    procedure Bind(const AName: string; const AValues: array of TDecimal);
+    function Bind(APosition: Int; const AValues: array of TDecimal): TSqlPreparedStatement; overload;
+    function Bind(const AName: string; const AValues: array of TDecimal): TSqlPreparedStatement;
       overload;
-    procedure Bind(APosition: Int; const AValues: array of TUuid); overload;
-    procedure Bind(const AName: string; const AValues: array of TUuid);
+    function Bind(APosition: Int; const AValues: array of TUuid): TSqlPreparedStatement; overload;
+    function Bind(const AName: string; const AValues: array of TUuid): TSqlPreparedStatement;
       overload;
-    procedure Bind(APosition: Int; const AValues: array of TDate); overload;
-    procedure Bind(const AName: string; const AValues: array of TDate);
+    function Bind(APosition: Int; const AValues: array of TDate): TSqlPreparedStatement; overload;
+    function Bind(const AName: string; const AValues: array of TDate): TSqlPreparedStatement;
       overload;
-    procedure Bind(APosition: Int; const AValues: array of TTime); overload;
-    procedure Bind(const AName: string; const AValues: array of TTime);
+    function Bind(APosition: Int; const AValues: array of TTime): TSqlPreparedStatement; overload;
+    function Bind(const AName: string; const AValues: array of TTime): TSqlPreparedStatement;
       overload;
-    procedure Bind(APosition: Int; const AValues: array of TDateTime);
+    function Bind(APosition: Int; const AValues: array of TDateTime): TSqlPreparedStatement;
       overload;
-    procedure Bind(const AName: string; const AValues: array of TDateTime);
+    function Bind(const AName: string; const AValues: array of TDateTime): TSqlPreparedStatement;
       overload;
-    procedure Bind(APosition: Int; const AValues: array of TInstant); overload;
-    procedure Bind(const AName: string; const AValues: array of TInstant);
+    function Bind(APosition: Int; const AValues: array of TInstant): TSqlPreparedStatement; overload;
+    function Bind(const AName: string; const AValues: array of TInstant): TSqlPreparedStatement;
       overload;
-    procedure Bind(APosition: Int; const AValues: array of TDuration);
+    function Bind(APosition: Int; const AValues: array of TDuration): TSqlPreparedStatement;
       overload;
-    procedure Bind(const AName: string; const AValues: array of TDuration);
+    function Bind(const AName: string; const AValues: array of TDuration): TSqlPreparedStatement;
       overload;
-    procedure Bind(const AName: string; const AValue: TSqlValue); overload;
-    procedure Bind(const AName: string; AValue: Boolean); overload;
-    procedure Bind(const AName: string; AValue: Int64); overload;
-    procedure Bind(const AName: string; AValue: UInt64); overload;
-    procedure Bind(const AName: string; AValue: Float64); overload;
-    procedure Bind(const AName: string; const AValue: string); overload;
-    procedure Bind(const AName: string; const AValue: array of Byte); overload;
-    procedure Bind(const AName: string; const AValue: TDecimal); overload;
-    procedure Bind(APosition: Int; const AValue: TUuid); overload;
-    procedure Bind(const AName: string; const AValue: TUuid); overload;
-    procedure Bind(const AName: string; const AValue: TDate); overload;
-    procedure Bind(const AName: string; const AValue: TTime); overload;
-    procedure Bind(const AName: string; const AValue: TDateTime); overload;
-    procedure Bind(const AName: string; const AValue: TInstant); overload;
-    procedure Bind(const AName: string; const AValue: TDuration); overload;
-    procedure Bind(const AName: string; const AValue: TInstant;
-      const AOriginalOffset: TTimeZoneOffset); overload;
-    procedure Bind(const AName: string; const AValue: IInputStream); overload;
-    procedure BindTextStream(const AName: string; const AValue: IInputStream);
-    procedure Bind(const AName: string; const AValue: TJSONObject); overload;
-    procedure Bind(const AName: string; const AValue: TXMLDocument); overload;
+    function Bind(const AName: string; const AValue: TSqlValue): TSqlPreparedStatement; overload;
+    function Bind(const AName: string; AValue: Boolean): TSqlPreparedStatement; overload;
+    function Bind(const AName: string; AValue: Int64): TSqlPreparedStatement; overload;
+    function Bind(const AName: string; AValue: UInt64): TSqlPreparedStatement; overload;
+    function Bind(const AName: string; AValue: Float64): TSqlPreparedStatement; overload;
+    function Bind(const AName: string; const AValue: string): TSqlPreparedStatement; overload;
+    function Bind(const AName: string; const AValue: array of Byte): TSqlPreparedStatement; overload;
+    function Bind(const AName: string; const AValue: TDecimal): TSqlPreparedStatement; overload;
+    function Bind(APosition: Int; const AValue: TUuid): TSqlPreparedStatement; overload;
+    function Bind(const AName: string; const AValue: TUuid): TSqlPreparedStatement; overload;
+    function Bind(const AName: string; const AValue: TDate): TSqlPreparedStatement; overload;
+    function Bind(const AName: string; const AValue: TTime): TSqlPreparedStatement; overload;
+    function Bind(const AName: string; const AValue: TDateTime): TSqlPreparedStatement; overload;
+    function Bind(const AName: string; const AValue: TInstant): TSqlPreparedStatement; overload;
+    function Bind(const AName: string; const AValue: TDuration): TSqlPreparedStatement; overload;
+    function Bind(const AName: string; const AValue: TInstant;
+      const AOriginalOffset: TTimeZoneOffset): TSqlPreparedStatement; overload;
+    function Bind(const AName: string; const AValue: IInputStream): TSqlPreparedStatement; overload;
+    function BindTextStream(const AName: string; const AValue: IInputStream): TSqlPreparedStatement;
+    function Bind(const AName: string; const AValue: TJSONObject): TSqlPreparedStatement; overload;
+    function Bind(const AName: string; const AValue: TXMLDocument): TSqlPreparedStatement; overload;
+    { Fluent queue step: only a batch statement queues entries.
+      The base implementation raises; TBatchStatement overrides.
+      Declared here so Bind(...).AddBatch() chains on any prepared
+      statement handle. }
+    function AddBatch: TSqlPreparedStatement; virtual;
   end;
 
   TSqlStatement = class(TSqlPreparedStatement)
@@ -272,7 +285,7 @@ type
     { Append an owned snapshot of the current bindings, then clear them.
       Performs no I/O. Card S2 owns batch execution; card C1 owns
       set-level capture of the queue. }
-    procedure AddBatch;
+    function AddBatch: TSqlPreparedStatement; override;
     { Number of queued entries. }
     function QueuedCount: Int;
     { One queued entry by zero-based position. }
@@ -348,6 +361,9 @@ type
     session. The pattern selects the spelling for ordinary SQL on this
     checkout; prepares capture it at preparation time. }
   TSqlConnection = class(TSqlCommands)
+  private
+    FDefaultOperation: TSqlOperation;
+    FDefaultTxOptions: TSqlTxOptions;
   protected
     function GetNamedVariablePattern: TSqlNamedVariablePattern;
       virtual; abstract;
@@ -356,8 +372,19 @@ type
   public
     property NamedVariablePattern: TSqlNamedVariablePattern
       read GetNamedVariablePattern write SetNamedVariablePattern;
+    { Defaults used by the parameterless BeginTransaction below.
+      Both start as the library defaults (SqlNoDeadline /
+      SqlDefaultTxOptions); set them per connection. }
+    property DefaultOperation: TSqlOperation read FDefaultOperation
+      write FDefaultOperation;
+    property DefaultTxOptions: TSqlTxOptions read FDefaultTxOptions
+      write FDefaultTxOptions;
+    { Begin with this connection's DefaultTxOptions and
+      DefaultOperation; the transaction remembers that operation. }
+    function BeginTransaction: TSqlTransaction; overload;
     function BeginTransaction(const AOptions: TSqlTxOptions;
-      const AOp: TSqlOperation): TSqlTransaction; virtual; abstract;
+      const AOp: TSqlOperation): TSqlTransaction; overload;
+      virtual; abstract;
     function Capability(
       AFactory: TSqlCapabilityFactory): TSqlCapability; virtual; abstract;
     procedure Close; virtual; abstract;
@@ -368,6 +395,9 @@ type
     commit/rollback/unknown state (card T1). }
   TSqlTransaction = class(TSqlCommands)
   protected
+    { The operation this transaction was created with, recorded by
+      its BeginTransaction factory (SetBeginOperation). }
+    FBeginOperation: TSqlOperation;
     function GetNamedVariablePattern: TSqlNamedVariablePattern;
       virtual; abstract;
     function GetState: TSqlTxState; virtual; abstract;
@@ -375,9 +405,17 @@ type
     property NamedVariablePattern: TSqlNamedVariablePattern
       read GetNamedVariablePattern;
     property State: TSqlTxState read GetState;
+    { The operation recorded at BeginTransaction time. }
+    property BeginOperation: TSqlOperation read FBeginOperation;
+    { Factory seam: BeginTransaction implementations record the
+      creation operation here. Application code does not call this. }
+    procedure SetBeginOperation(const AOp: TSqlOperation);
     function Capability(
       AFactory: TSqlCapabilityFactory): TSqlCapability; virtual; abstract;
-    procedure Commit(const AOp: TSqlOperation); virtual; abstract;
+    { Commit using the operation this transaction was created with. }
+    procedure Commit; overload;
+    procedure Commit(const AOp: TSqlOperation); overload;
+      virtual; abstract;
     procedure Rollback(const AOp: TSqlOperation); virtual; abstract;
     procedure Close; virtual; abstract;
   end;
@@ -711,6 +749,24 @@ begin
   Result := TSqlDirectConnection.Create(AConnector, Session, ColonPrefix);
 end;
 
+{ Connection/transaction defaults: BeginTransaction() uses the
+  connection's two default properties, and Commit() reuses the
+  operation recorded by SetBeginOperation at creation. }
+function TSqlConnection.BeginTransaction: TSqlTransaction;
+begin
+  Result := BeginTransaction(FDefaultTxOptions, FDefaultOperation);
+end;
+
+procedure TSqlTransaction.SetBeginOperation(const AOp: TSqlOperation);
+begin
+  FBeginOperation := AOp;
+end;
+
+procedure TSqlTransaction.Commit;
+begin
+  Commit(FBeginOperation);
+end;
+
 { FX3 delegating forms: see the TSqlCommands declaration. An empty
   savepoint name here means the unnamed form; a subclass that only
   overrides the full form decides how to treat it (the direct and
@@ -818,9 +874,10 @@ begin
     Result.Bindings[I] := FBindings[I];
 end;
 
-procedure TSqlPreparedStatement.Bind(APosition: Int;
-  const AValue: TSqlValue);
+function TSqlPreparedStatement.Bind(APosition: Int;
+  const AValue: TSqlValue): TSqlPreparedStatement;
 begin
+  Result := Self;
   CheckBindPosition(APosition, 'Bind');
   if not AValue.Exists then
   begin
@@ -830,183 +887,208 @@ begin
   SetBinding(SqlPositionalBinding(APosition, AValue));
 end;
 
-procedure TSqlPreparedStatement.Bind(APosition: Int;
-  const AValues: array of string);
+function TSqlPreparedStatement.Bind(APosition: Int;
+  const AValues: array of string): TSqlPreparedStatement;
 begin
+  Result := Self;
   CheckBindPosition(APosition, 'Bind');
   SetBinding(SqlPositionalBinding(APosition, SqlArray(AValues)));
 end;
 
-procedure TSqlPreparedStatement.Bind(const AName: string;
-  const AValues: array of string);
+function TSqlPreparedStatement.Bind(const AName: string;
+  const AValues: array of string): TSqlPreparedStatement;
 begin
+  Result := Self;
   CheckBindName(AName, 'Bind');
   SetBinding(SqlNamedBinding(AName, SqlArray(AValues)));
 end;
 
-procedure TSqlPreparedStatement.Bind(APosition: Int;
-  const AValues: array of Boolean);
+function TSqlPreparedStatement.Bind(APosition: Int;
+  const AValues: array of Boolean): TSqlPreparedStatement;
 begin
+  Result := Self;
   CheckBindPosition(APosition, 'Bind');
   SetBinding(SqlPositionalBinding(APosition, SqlArray(AValues)));
 end;
 
-procedure TSqlPreparedStatement.Bind(const AName: string;
-  const AValues: array of Boolean);
+function TSqlPreparedStatement.Bind(const AName: string;
+  const AValues: array of Boolean): TSqlPreparedStatement;
 begin
+  Result := Self;
   CheckBindName(AName, 'Bind');
   SetBinding(SqlNamedBinding(AName, SqlArray(AValues)));
 end;
 
-procedure TSqlPreparedStatement.Bind(APosition: Int;
-  const AValues: array of Int64);
+function TSqlPreparedStatement.Bind(APosition: Int;
+  const AValues: array of Int64): TSqlPreparedStatement;
 begin
+  Result := Self;
   CheckBindPosition(APosition, 'Bind');
   SetBinding(SqlPositionalBinding(APosition, SqlArray(AValues)));
 end;
 
-procedure TSqlPreparedStatement.Bind(const AName: string;
-  const AValues: array of Int64);
+function TSqlPreparedStatement.Bind(const AName: string;
+  const AValues: array of Int64): TSqlPreparedStatement;
 begin
+  Result := Self;
   CheckBindName(AName, 'Bind');
   SetBinding(SqlNamedBinding(AName, SqlArray(AValues)));
 end;
 
-procedure TSqlPreparedStatement.Bind(APosition: Int;
-  const AValues: array of UInt64);
+function TSqlPreparedStatement.Bind(APosition: Int;
+  const AValues: array of UInt64): TSqlPreparedStatement;
 begin
+  Result := Self;
   CheckBindPosition(APosition, 'Bind');
   SetBinding(SqlPositionalBinding(APosition, SqlArray(AValues)));
 end;
 
-procedure TSqlPreparedStatement.Bind(const AName: string;
-  const AValues: array of UInt64);
+function TSqlPreparedStatement.Bind(const AName: string;
+  const AValues: array of UInt64): TSqlPreparedStatement;
 begin
+  Result := Self;
   CheckBindName(AName, 'Bind');
   SetBinding(SqlNamedBinding(AName, SqlArray(AValues)));
 end;
 
-procedure TSqlPreparedStatement.Bind(APosition: Int;
-  const AValues: array of Float64);
+function TSqlPreparedStatement.Bind(APosition: Int;
+  const AValues: array of Float64): TSqlPreparedStatement;
 begin
+  Result := Self;
   CheckBindPosition(APosition, 'Bind');
   SetBinding(SqlPositionalBinding(APosition, SqlArray(AValues)));
 end;
 
-procedure TSqlPreparedStatement.Bind(const AName: string;
-  const AValues: array of Float64);
+function TSqlPreparedStatement.Bind(const AName: string;
+  const AValues: array of Float64): TSqlPreparedStatement;
 begin
+  Result := Self;
   CheckBindName(AName, 'Bind');
   SetBinding(SqlNamedBinding(AName, SqlArray(AValues)));
 end;
 
-procedure TSqlPreparedStatement.Bind(APosition: Int;
-  const AValues: array of TDecimal);
+function TSqlPreparedStatement.Bind(APosition: Int;
+  const AValues: array of TDecimal): TSqlPreparedStatement;
 begin
+  Result := Self;
   CheckBindPosition(APosition, 'Bind');
   SetBinding(SqlPositionalBinding(APosition, SqlArray(AValues)));
 end;
 
-procedure TSqlPreparedStatement.Bind(const AName: string;
-  const AValues: array of TDecimal);
+function TSqlPreparedStatement.Bind(const AName: string;
+  const AValues: array of TDecimal): TSqlPreparedStatement;
 begin
+  Result := Self;
   CheckBindName(AName, 'Bind');
   SetBinding(SqlNamedBinding(AName, SqlArray(AValues)));
 end;
 
-procedure TSqlPreparedStatement.Bind(APosition: Int;
-  const AValues: array of TUuid);
+function TSqlPreparedStatement.Bind(APosition: Int;
+  const AValues: array of TUuid): TSqlPreparedStatement;
 begin
+  Result := Self;
   CheckBindPosition(APosition, 'Bind');
   SetBinding(SqlPositionalBinding(APosition, SqlArray(AValues)));
 end;
 
-procedure TSqlPreparedStatement.Bind(const AName: string;
-  const AValues: array of TUuid);
+function TSqlPreparedStatement.Bind(const AName: string;
+  const AValues: array of TUuid): TSqlPreparedStatement;
 begin
+  Result := Self;
   CheckBindName(AName, 'Bind');
   SetBinding(SqlNamedBinding(AName, SqlArray(AValues)));
 end;
 
-procedure TSqlPreparedStatement.Bind(APosition: Int;
-  const AValues: array of TDate);
+function TSqlPreparedStatement.Bind(APosition: Int;
+  const AValues: array of TDate): TSqlPreparedStatement;
 begin
+  Result := Self;
   CheckBindPosition(APosition, 'Bind');
   CheckBindDates(AValues);
   SetBinding(SqlPositionalBinding(APosition, SqlArray(AValues)));
 end;
 
-procedure TSqlPreparedStatement.Bind(const AName: string;
-  const AValues: array of TDate);
+function TSqlPreparedStatement.Bind(const AName: string;
+  const AValues: array of TDate): TSqlPreparedStatement;
 begin
+  Result := Self;
   CheckBindName(AName, 'Bind');
   CheckBindDates(AValues);
   SetBinding(SqlNamedBinding(AName, SqlArray(AValues)));
 end;
 
-procedure TSqlPreparedStatement.Bind(APosition: Int;
-  const AValues: array of TTime);
+function TSqlPreparedStatement.Bind(APosition: Int;
+  const AValues: array of TTime): TSqlPreparedStatement;
 begin
+  Result := Self;
   CheckBindPosition(APosition, 'Bind');
   CheckBindTimes(AValues);
   SetBinding(SqlPositionalBinding(APosition, SqlArray(AValues)));
 end;
 
-procedure TSqlPreparedStatement.Bind(const AName: string;
-  const AValues: array of TTime);
+function TSqlPreparedStatement.Bind(const AName: string;
+  const AValues: array of TTime): TSqlPreparedStatement;
 begin
+  Result := Self;
   CheckBindName(AName, 'Bind');
   CheckBindTimes(AValues);
   SetBinding(SqlNamedBinding(AName, SqlArray(AValues)));
 end;
 
-procedure TSqlPreparedStatement.Bind(APosition: Int;
-  const AValues: array of TDateTime);
+function TSqlPreparedStatement.Bind(APosition: Int;
+  const AValues: array of TDateTime): TSqlPreparedStatement;
 begin
+  Result := Self;
   CheckBindPosition(APosition, 'Bind');
   CheckBindDateTimes(AValues);
   SetBinding(SqlPositionalBinding(APosition, SqlArray(AValues)));
 end;
 
-procedure TSqlPreparedStatement.Bind(const AName: string;
-  const AValues: array of TDateTime);
+function TSqlPreparedStatement.Bind(const AName: string;
+  const AValues: array of TDateTime): TSqlPreparedStatement;
 begin
+  Result := Self;
   CheckBindName(AName, 'Bind');
   CheckBindDateTimes(AValues);
   SetBinding(SqlNamedBinding(AName, SqlArray(AValues)));
 end;
 
-procedure TSqlPreparedStatement.Bind(APosition: Int;
-  const AValues: array of TInstant);
+function TSqlPreparedStatement.Bind(APosition: Int;
+  const AValues: array of TInstant): TSqlPreparedStatement;
 begin
+  Result := Self;
   CheckBindPosition(APosition, 'Bind');
   SetBinding(SqlPositionalBinding(APosition, SqlArray(AValues)));
 end;
 
-procedure TSqlPreparedStatement.Bind(const AName: string;
-  const AValues: array of TInstant);
+function TSqlPreparedStatement.Bind(const AName: string;
+  const AValues: array of TInstant): TSqlPreparedStatement;
 begin
+  Result := Self;
   CheckBindName(AName, 'Bind');
   SetBinding(SqlNamedBinding(AName, SqlArray(AValues)));
 end;
 
-procedure TSqlPreparedStatement.Bind(APosition: Int;
-  const AValues: array of TDuration);
+function TSqlPreparedStatement.Bind(APosition: Int;
+  const AValues: array of TDuration): TSqlPreparedStatement;
 begin
+  Result := Self;
   CheckBindPosition(APosition, 'Bind');
   SetBinding(SqlPositionalBinding(APosition, SqlArray(AValues)));
 end;
 
-procedure TSqlPreparedStatement.Bind(const AName: string;
-  const AValues: array of TDuration);
+function TSqlPreparedStatement.Bind(const AName: string;
+  const AValues: array of TDuration): TSqlPreparedStatement;
 begin
+  Result := Self;
   CheckBindName(AName, 'Bind');
   SetBinding(SqlNamedBinding(AName, SqlArray(AValues)));
 end;
 
-procedure TSqlPreparedStatement.Bind(const AName: string;
-  const AValue: TSqlValue);
+function TSqlPreparedStatement.Bind(const AName: string;
+  const AValue: TSqlValue): TSqlPreparedStatement;
 begin
+  Result := Self;
   CheckBindName(AName, 'Bind');
   if not AValue.Exists then
   begin
@@ -1016,137 +1098,165 @@ begin
   SetBinding(SqlNamedBinding(AName, AValue));
 end;
 
-procedure TSqlPreparedStatement.Bind(const AName: string; AValue: Boolean);
+function TSqlPreparedStatement.Bind(const AName: string; AValue: Boolean): TSqlPreparedStatement;
 begin
+  Result := Self;
   CheckBindName(AName, 'Bind');
   SetBinding(SqlNamedBinding(AName, SqlBool(AValue)));
 end;
 
-procedure TSqlPreparedStatement.Bind(const AName: string; AValue: Int64);
+function TSqlPreparedStatement.Bind(const AName: string; AValue: Int64): TSqlPreparedStatement;
 begin
+  Result := Self;
   CheckBindName(AName, 'Bind');
   SetBinding(SqlNamedBinding(AName, SqlInt64(AValue)));
 end;
 
-procedure TSqlPreparedStatement.Bind(const AName: string; AValue: UInt64);
+function TSqlPreparedStatement.Bind(const AName: string; AValue: UInt64): TSqlPreparedStatement;
 begin
+  Result := Self;
   CheckBindName(AName, 'Bind');
   SetBinding(SqlNamedBinding(AName, SqlUInt64(AValue)));
 end;
 
-procedure TSqlPreparedStatement.Bind(const AName: string; AValue: Float64);
+function TSqlPreparedStatement.Bind(const AName: string; AValue: Float64): TSqlPreparedStatement;
 begin
+  Result := Self;
   CheckBindName(AName, 'Bind');
   SetBinding(SqlNamedBinding(AName, SqlFloat64(AValue)));
 end;
 
-procedure TSqlPreparedStatement.Bind(const AName: string;
-  const AValue: string);
+function TSqlPreparedStatement.Bind(const AName: string;
+  const AValue: string): TSqlPreparedStatement;
 begin
+  Result := Self;
   CheckBindName(AName, 'Bind');
   SetBinding(SqlNamedBinding(AName, SqlText(AValue)));
 end;
 
-procedure TSqlPreparedStatement.Bind(const AName: string;
-  const AValue: array of Byte);
+function TSqlPreparedStatement.Bind(const AName: string;
+  const AValue: array of Byte): TSqlPreparedStatement;
 begin
+  Result := Self;
   CheckBindName(AName, 'Bind');
   SetBinding(SqlNamedBinding(AName, SqlBytes(AValue)));
 end;
 
-procedure TSqlPreparedStatement.Bind(const AName: string;
-  const AValue: TDecimal);
+function TSqlPreparedStatement.Bind(const AName: string;
+  const AValue: TDecimal): TSqlPreparedStatement;
 begin
+  Result := Self;
   CheckBindName(AName, 'Bind');
   SetBinding(SqlNamedBinding(AName, SqlDecimal(AValue)));
 end;
 
-procedure TSqlPreparedStatement.Bind(APosition: Int;
-  const AValue: TUuid);
+function TSqlPreparedStatement.Bind(APosition: Int;
+  const AValue: TUuid): TSqlPreparedStatement;
 begin
+  Result := Self;
   CheckBindPosition(APosition, 'Bind');
   SetBinding(SqlPositionalBinding(APosition, SqlUuid(AValue)));
 end;
 
-procedure TSqlPreparedStatement.Bind(const AName: string;
-  const AValue: TUuid);
+function TSqlPreparedStatement.Bind(const AName: string;
+  const AValue: TUuid): TSqlPreparedStatement;
 begin
+  Result := Self;
   CheckBindName(AName, 'Bind');
   SetBinding(SqlNamedBinding(AName, SqlUuid(AValue)));
 end;
 
-procedure TSqlPreparedStatement.Bind(const AName: string;
-  const AValue: TDate);
+function TSqlPreparedStatement.Bind(const AName: string;
+  const AValue: TDate): TSqlPreparedStatement;
 begin
+  Result := Self;
   CheckBindName(AName, 'Bind');
   SetBinding(SqlNamedBinding(AName, SqlDate(AValue)));
 end;
 
-procedure TSqlPreparedStatement.Bind(const AName: string;
-  const AValue: TTime);
+function TSqlPreparedStatement.Bind(const AName: string;
+  const AValue: TTime): TSqlPreparedStatement;
 begin
+  Result := Self;
   CheckBindName(AName, 'Bind');
   SetBinding(SqlNamedBinding(AName, SqlTime(AValue)));
 end;
 
-procedure TSqlPreparedStatement.Bind(const AName: string;
-  const AValue: TDateTime);
+function TSqlPreparedStatement.Bind(const AName: string;
+  const AValue: TDateTime): TSqlPreparedStatement;
 begin
+  Result := Self;
   CheckBindName(AName, 'Bind');
   SetBinding(SqlNamedBinding(AName, SqlDateTime(AValue)));
 end;
 
-procedure TSqlPreparedStatement.Bind(const AName: string;
-  const AValue: TInstant);
+function TSqlPreparedStatement.Bind(const AName: string;
+  const AValue: TInstant): TSqlPreparedStatement;
 begin
+  Result := Self;
   CheckBindName(AName, 'Bind');
   SetBinding(SqlNamedBinding(AName, SqlInstant(AValue)));
 end;
 
-procedure TSqlPreparedStatement.Bind(const AName: string;
-  const AValue: TDuration);
+function TSqlPreparedStatement.Bind(const AName: string;
+  const AValue: TDuration): TSqlPreparedStatement;
 begin
+  Result := Self;
   CheckBindName(AName, 'Bind');
   SetBinding(SqlNamedBinding(AName, SqlDuration(AValue)));
 end;
 
-procedure TSqlPreparedStatement.Bind(const AName: string;
-  const AValue: TInstant; const AOriginalOffset: TTimeZoneOffset);
+function TSqlPreparedStatement.Bind(const AName: string;
+  const AValue: TInstant; const AOriginalOffset: TTimeZoneOffset): TSqlPreparedStatement;
 begin
+  Result := Self;
   CheckBindName(AName, 'Bind');
   SetBinding(SqlNamedBinding(AName, SqlInstant(AValue, AOriginalOffset)));
 end;
 
-procedure TSqlPreparedStatement.Bind(const AName: string;
-  const AValue: IInputStream);
+function TSqlPreparedStatement.Bind(const AName: string;
+  const AValue: IInputStream): TSqlPreparedStatement;
 begin
+  Result := Self;
   CheckBindName(AName, 'Bind');
   SetBinding(SqlNamedBinding(AName, SqlBinaryStream(AValue)));
 end;
 
-procedure TSqlPreparedStatement.BindTextStream(const AName: string;
-  const AValue: IInputStream);
+function TSqlPreparedStatement.BindTextStream(const AName: string;
+  const AValue: IInputStream): TSqlPreparedStatement;
 begin
+  Result := Self;
   CheckBindName(AName, 'BindTextStream');
   SetBinding(SqlNamedBinding(AName, SqlTextStream(AValue)));
 end;
 
-procedure TSqlPreparedStatement.Bind(const AName: string;
-  const AValue: TJSONObject);
+function TSqlPreparedStatement.Bind(const AName: string;
+  const AValue: TJSONObject): TSqlPreparedStatement;
 begin
+  Result := Self;
   CheckBindName(AName, 'Bind');
   SetBinding(SqlNamedBinding(AName, SqlJson(AValue)));
 end;
 
-procedure TSqlPreparedStatement.Bind(const AName: string;
-  const AValue: TXMLDocument);
+function TSqlPreparedStatement.Bind(const AName: string;
+  const AValue: TXMLDocument): TSqlPreparedStatement;
 begin
+  Result := Self;
   CheckBindName(AName, 'Bind');
   SetBinding(SqlNamedBinding(AName, SqlXml(AValue)));
 end;
 
-procedure TBatchStatement.AddBatch;
+function TSqlPreparedStatement.AddBatch: TSqlPreparedStatement;
 begin
+  Result := Self;
+  raise ESqlStateError.Create(
+    'AddBatch requires a batch statement (use PrepareBatch)',
+    'blaise-sql', 'batch', '', 0, sdUsable);
+end;
+
+function TBatchStatement.AddBatch: TSqlPreparedStatement;
+begin
+  Result := Self;
   SetLength(FQueue, Length(FQueue) + 1);
   FQueue[High(FQueue)] := Snapshot();
   ClearBindings();
@@ -1769,6 +1879,7 @@ begin
     rejected here by the driver. }
   FSession.BeginTx(AOptions, AOp);
   Tx := TSqlDirectTransaction.Create(Self, FPattern);
+  Tx.SetBeginOperation(AOp);
   FTx := Tx;
   { The session is now transaction-owned: row sets closing on the
     live checkout settle without resetting it. }

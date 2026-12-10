@@ -1,50 +1,20 @@
-{ POST-O1 observability contract (card POST-O1, over merged POST-O0).
+{ blaise-sql — opt-in SQL observability.
 
-  Unit Sql.Observability owns the SQL observation contract: the
-  observed-operation/outcome records, the observation target, the
-  start/result/cursor/pool-state payloads, TSqlObserverState,
-  TSqlObserver with default callbacks, the SqlConnectObserved and
-  SqlCreateObservedPool factory signatures, the TSqlObservedPool type
-  and the observed-only dispatch helper (isolated callback emission
-  plus the exactly-once TSqlObservedScope).
+  Unit Sql.Observability defines the observation payloads and observer
+  callbacks used to instrument connections, statements, batches,
+  transactions, command sets, row sets and pools without changing the
+  ordinary Sql.* types. SqlConnectObserved and SqlCreateObservedPool
+  require and retain a non-nil observer; observed wrappers retain the
+  ordinary objects by containment, so a consumer that does not import
+  this unit links no observer code.
 
-  Contract revision: SqlObservabilityContractRevision() = 1. Later
-  cards build only against this contract; the coordinator serializes
-  the staged wiring.
+  Observer callbacks are isolated: an exception thrown by an observer is
+  not allowed to replace the SQL operation's result or exception. Event
+  payloads contain bounded operation metadata and outcomes, not SQL text
+  or bound values. TSqlRecordingObserver and TSqlThrowingObserver are
+  test doubles for event pairing and callback isolation.
 
-  Frozen ordinary units: Sql.Types, Sql.Driver, Sql.Client, Sql.Pool,
-  Sql.Core, Sql.Leases, Sql.Rows, Sql.RowSets, Sql.Sets and
-  Sql.Payloads see no interface or implementation change from this
-  unit. The observed side wraps them by containment (the observed pool
-  retains an ordinary TSqlPool, the observed connection retains an
-  ordinary TSqlConnection) exactly as the POST-O0 sharing proof
-  prescribes, so a plain-only consumer links zero observer code.
-
-  Staged wiring:
-  - POST-O2 (landed): event emission on the observed direct
-    connection, its statements, batches and transactions, plus the
-    shared observed cursor handoff in this unit (SqlWrapObservedRowSet).
-  - POST-O3 (landed, converged in POST-O6): pool state snapshots,
-    checkout inheritance and the observed pooled-query path on top
-    of the O2 handoff. The interim cursor/pooled pair is gone; the
-    pooled row set derives from the shared TSqlObservedRowSet and
-    only adds checkout ownership.
-  - POST-O4 (landed below) owns the observed command-set factory
-    in this unit; the CreateCommandSet overrides route through
-    the base-typed receiver so the factory lands without touching
-    ordinary units.
-  The dispatch helper below is fully live and is what O2..O4 drive.
-
-  Overload-group routing: CreateCommandSet is first declared on
-  TSqlCommands, so every forward in this unit and every caller routes
-  through the base static type (AsCommands idiom). Calling through a
-  re-declaring subclass static type does not resolve on the pinned
-  compiler, from source or from cache alike (see POST-O0 SEAMS.adoc).
-
-  Test doubles shipped as fixtures for the parallel cards:
-  TSqlRecordingObserver (counts, last payloads and per-start state
-  pairing) and TSqlThrowingObserver (raises from every callback to
-  prove isolation). }
+  Design context: docs/design.adoc. }
 
 unit Sql.Observability;
 
@@ -287,7 +257,10 @@ type
       the latest emitted snapshot revision. }
     function PoolId: Int64;
     function Revision: Int64;
-    function Acquire(const AOp: TSqlOperation): TSqlConnection; virtual;
+    function Acquire(const AOp: TSqlOperation): TSqlConnection;
+      overload; virtual;
+    { Acquire with the retained pool's default operation. }
+    function Acquire: TSqlConnection; overload;
     function CreateCommandSet: TSqlCommandSet; overload; override;
     function CreateCommandSet(const ASavepointName: string): TSqlCommandSet;
       overload; override;
@@ -1154,6 +1127,7 @@ begin
       Tx := FConn.BeginTransaction(AOptions, AOp);
       Scope.Finish(SqlOkResult(-1, ElapsedSince(Start.StartedNs)));
       Result := TSqlObservedTransaction.Create(Tx, FObserver, FTarget);
+      Result.SetBeginOperation(AOp);
     except
       on E: Exception do
       begin
@@ -1536,6 +1510,11 @@ begin
   Result := AcquireObserved(AOp, True);
 end;
 
+function TSqlObservedPool.Acquire: TSqlConnection;
+begin
+  Result := AcquireObserved(FPool.AcquireOperationForDefault(), True);
+end;
+
 { POST-O6: these overrides route the retained ordinary owner handle
   through the O4 command-set factory, capturing the observer. }
 function TSqlObservedPool.CreateCommandSet: TSqlCommandSet;
@@ -1867,6 +1846,7 @@ begin
     end;
     Result := TSqlObservedPooledTransaction.Create(Self, InnerTx,
       FObserver, FTarget, FPoolName);
+    Result.SetBeginOperation(AOp);
     Scope.Finish(SqlOkResult(-1, ObsElapsed(Start)));
   except
     on E: Exception do

@@ -1,5 +1,5 @@
 {
-  blaise-sql T1 tests: transactions on direct and pooled checkouts.
+  blaise-sql — transaction tests.
 
   Covers beginning on the existing checkout, capture of the checkout's
   pattern at begin, isolation/read-only pass-through, the
@@ -7,8 +7,7 @@
   rejection of concurrent parent commands and active cursors,
   bounded-rollback Close, repeated Close, unusable previous handles,
   lost commit acknowledgement, cleanup failure, recovery after a
-  recoverable error, and EFiberCancelled preservation.
-}
+  recoverable error, and EFiberCancelled preservation. }
 
 unit Sql.T1.Tests;
 
@@ -21,6 +20,7 @@ uses
 type
   TT1TransactionTests = class(TTestCase)
   published
+    procedure TestBeginTransactionDefaultsAndCommitOp;
     procedure TestBeginCapturesPattern;
     procedure TestOptionsPassThrough;
     procedure TestCommitAndParentReuse;
@@ -69,6 +69,43 @@ end;
 function ZeroParamsShim: TSqlParamArray;
 begin
   SetLength(Result, 0);
+end;
+
+{ Parameterless BeginTransaction uses the connection's default
+  tx options and default operation; parameterless Commit commits
+  with the operation the transaction was created with. }
+procedure TT1TransactionTests.TestBeginTransactionDefaultsAndCommitOp;
+var
+  Fake: TSqlFakeConnector;
+  DB: TSqlConnection;
+  Tx: TSqlTransaction;
+  S: TSqlFakeSession;
+  Opts: TSqlTxOptions;
+begin
+  OpenDirect(Fake, DB);
+  try
+    Opts.Isolation := siSerializable;
+    Opts.ReadOnly := True;
+    DB.DefaultTxOptions := Opts;
+    DB.DefaultOperation := SqlDeadline(424242);
+    Tx := DB.BeginTransaction();
+    try
+      S := Fake.LastSession();
+      AssertTrue('default isolation used',
+        S.LastTxOptions.Isolation = siSerializable);
+      AssertTrue('default read-only used', S.LastTxOptions.ReadOnly);
+      AssertTrue('creation op remembered',
+        Tx.BeginOperation.HasDeadline and
+        (Tx.BeginOperation.DeadlineNs = 424242));
+      Tx.Commit();
+      AssertTrue('commit used creation op',
+        S.LastOp.HasDeadline and (S.LastOp.DeadlineNs = 424242));
+    finally
+      Tx.Free();
+    end;
+  finally
+    CloseDirect(Fake, DB);
+  end;
 end;
 
 { Begin captures the checkout's pattern; later property changes do

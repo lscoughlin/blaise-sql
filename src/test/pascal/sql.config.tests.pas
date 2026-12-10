@@ -1,16 +1,15 @@
 {
-  blaise-sql configuration tests (cards C1-C3): driver registry,
+  blaise-sql — configuration tests.
   TOML -> TConfiguration/TPoolConfig, env expansion, SqlCreatePool
-  against the fake driver.
-}
+  against the fake driver. }
 
 unit Sql.Config.Tests;
 
 interface
 
 uses
-  blaise.testing, Sql.Config, Sql.Driver, Sql.Pool, Sql.Test.Driver,
-  Sql.Types, SysUtils;
+  blaise.testing, Sql.Client, Sql.Config, Sql.Driver, Sql.Pool,
+  Sql.Test.Driver, Sql.Types, SysUtils;
 
 type
   TConfigTests = class(TTestCase)
@@ -21,6 +20,7 @@ type
     procedure TestParseErrors;
     procedure TestPoolConfigTypedGetters;
     procedure TestCreatePoolFromConfigAndMap;
+    procedure TestAcquireUsesPoolDefaultFromConfig;
   end;
 
 implementation
@@ -210,6 +210,35 @@ begin
     end;
   finally
     Map.Free();
+  end;
+end;
+
+procedure TConfigTests.TestAcquireUsesPoolDefaultFromConfig;
+var
+  C: TConfiguration;
+  Pool: TSqlPool;
+  Conn: TSqlConnection;
+begin
+  C := SqlParseConfiguration(
+    '[datasource.primary_db]'#10'type = "fake"'#10 +
+    'acquire_timeout_ms = 5000'#10);
+  try
+    Pool := SqlCreatePool(C, 'primary_db');
+    try
+      AssertTrue('timeout mapped to pool default',
+        Pool.Options.DefaultAcquireTimeoutMs = 5000);
+      Conn := Pool.Acquire();
+      try
+        AssertTrue('parameterless acquire returns a connection',
+          Conn <> nil);
+      finally
+        Conn.Free();
+      end;
+    finally
+      Pool.Free();
+    end;
+  finally
+    C.Free();
   end;
 end;
 

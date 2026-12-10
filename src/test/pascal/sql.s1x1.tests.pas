@@ -1,7 +1,7 @@
 {
-  blaise-sql S1/X1 tests: shared binders plus direct-connection execution.
+  blaise-sql — statement-binding and direct-execution tests.
 
-  S1 proves every Bind overload converts through the shared binder with
+  binding proves every Bind overload converts through the shared binder with
   owned snapshots: named and zero-based positional binds for typed
   arrays and TSqlValue on both statement siblings, atomic replace,
   exact case, repeated-bind replacement, typed NULL versus Missing,
@@ -9,14 +9,12 @@
   source mutation isolation, AddBatch snapshot-plus-clear and one-shot
   duplicate rejection.
 
-  X1 proves direct-connection wiring through the fake driver: checkout
-  property capture, Exec/Query with default and explicit operations,
-  preflight and dialect validation with zero submissions on rejection,
-  driver binding observation, row-count and unknown-count shape,
-  result lifetime (rows outlive the statement, die with the
-  connection), single-active-cursor enforcement and native-marker
-  ambiguity rejection.
-}
+  direct-execution proves direct-connection wiring through the fake driver:
+  checkout property capture, Exec/Query with default and explicit operations,
+  preflight and dialect validation with zero submissions on rejection, driver
+  binding observation, row-count and unknown-count shape, result lifetime (rows
+  outlive the statement, die with the connection), single-active-cursor
+  enforcement and native-marker ambiguity rejection.}
 
 unit Sql.S1X1.Tests;
 
@@ -44,6 +42,7 @@ type
   published
     procedure TestNamedScalarBinds;
     procedure TestPositionalUuidBind;
+    procedure TestFluentBindChain;
     procedure TestPositionalAndRepeatedMarkers;
     procedure TestOrderLatestWins;
     procedure TestBindValidation;
@@ -313,6 +312,44 @@ begin
     AssertTrue('batch uuid reads',
       Snap.Bindings[0].Value.ReadUuid(Back));
     AssertEquals('batch uuid kept', U.ToString(), Back.ToString());
+  finally
+    CloseDirect(Fake, DB);
+  end;
+end;
+
+procedure TS1BindingTests.TestFluentBindChain;
+var
+  Fake: TSqlFakeConnector;
+  DB: TSqlConnection;
+  Stmt: TSqlStatement;
+  Batch: TBatchStatement;
+  S: TSqlFakeSession;
+  U: TUuid;
+  Back: TUuid;
+  I: Int64;
+begin
+  OpenDirect(Fake, DB);
+  try
+    U := TUuid.Parse('123e4567-e89b-12d3-a456-426614174000');
+    Stmt := DB.Prepare('select :u, :n');
+    { Bind is fluent: every call returns the statement. }
+    Stmt.Bind(0, U).Bind(1, SqlInt64(7));
+    Stmt.Exec();
+    S := Fake.LastSession();
+    AssertEquals('two chained binds submitted', 2,
+      Length(S.LastBindings));
+    AssertTrue('chained uuid reads',
+      S.LastBindings[0].Value.ReadUuid(Back));
+    AssertEquals('chained uuid kept', U.ToString(), Back.ToString());
+    AssertTrue('chained int reads',
+      S.LastBindings[1].Value.ReadInt64(I));
+    AssertEquals('chained int kept', Int64(7), I);
+    { AddBatch is fluent too and returns the batch. }
+    Batch := DB.PrepareBatch('select :u');
+    Batch.Bind(0, U).AddBatch();
+    AssertEquals('fluent addbatch queued', 1, Batch.QueuedCount());
+    AssertTrue('fluent batch uuid reads',
+      Batch.QueuedEntry(0).Bindings[0].Value.ReadUuid(Back));
   finally
     CloseDirect(Fake, DB);
   end;
