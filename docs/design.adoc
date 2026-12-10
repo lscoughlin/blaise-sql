@@ -1,0 +1,472 @@
+= blaise-sql — design
+:toc:
+:toclevels: 3
+
+Driver-neutral SQL library for Blaise. This document is the design of
+record for the implemented library and is self-contained: everything
+it states is implemented in `src/main/pascal/`, and where any other
+description might disagree, the code — and this document, which
+follows it — wins.
+
+== Goals and non-goals
+
+* One routine works unchanged against a pool, a checked-out connection
+  or an active transaction. The caller passes a `TSqlCommands`; the
+  helper does not know which concrete owner it has.
+* SQL text stays in the driver's dialect. Values travel only through
+  typed binds, never through string interpolation.
+* Results stream one row at a time. A live row set holds its session
+  until it is closed or exhausted, so a session is never reused too
+  early.
+* The core owns lifetime, admission and failure rules. A driver author
+  supplies only a physical session and a cursor.
+* Targets beyond PostgreSQL (MySQL, Firebird, SQL Server / Azure SQL)
+  must fit the same contracts. Only PostgreSQL is implemented today
+  (see `blaise-sql-pgsql`); the driver-author contracts therefore stay
+  provisional until a second real driver lands.
+
+Non-goals: ORM / whole-row mapping, SQL generation, schema migration,
+and process-global driver registration. Helpers such as a future
+`QueryExactlyOne` need no new virtual methods.
+
+== Layering and units
+
+[cols="1,3",options="header"]
+|===
+|Unit |Owns
+
+|`Sql.Types`
+|Logical kinds (`TSqlKind`), `TSqlColumn`, the `TSqlValue` record and
+its constructors/readers, one-shot `TSqlParam`, `TSqlCommandResult`,
+`TSqlOperation` (absolute monotonic deadline), `TSqlTxOptions`, the
+`TSqlNamedVariablePattern` enum, and the error/disposition vocabulary.
+
+|`Sql.Driver`
+|Driver-author API only: `TSqlBinding`, `TSqlBoundCommand`,
+`TSqlDriverCursor`, `TSqlDriverSession`, `TSqlConnector`, and the
+optional batch hook (default: ordered scalar fallback).
+
+|`Sql.Core`
+|Implementation-only. Lease-generation guard support, owner identity,
+immutable statement snapshots, marker lexing / binding validation
+(`SqlLexMarkers`, `SqlOrderBinds`, `SqlCheckUserSql`), and the guarded
+execution port (`TSqlExecutionPort` / `TSqlSessionPort`). Application
+code must not use this unit directly.
+
+|`Sql.Client`
+|Public commands and handles: `TSqlCommands`, `TSqlPreparedStatement`
+(shared binders), `TSqlStatement`, `TBatchStatement`, `TSqlCommandSet`,
+`TSqlRowSet`, `TSqlRow`, both enumerators, `TSqlConnection`,
+`TSqlTransaction`, guarded capabilities (`TSqlCapability`,
+`TSqlCapabilityFactory`) and the `SqlConnect` factory.
+
+|`Sql.Pool`
+|`TSqlPoolOptions` and the shareable `TSqlPool`.
+
+|`Sql.Leases`
+|Checkout generation, one active wire operation, revocation and
+bounded cleanup (`TSqlCheckout`). One ownership graph serves direct
+and pooled handles.
+
+|`Sql.Rows` / `Sql.RowSets`
+|Immutable rows with shared column metadata; single-pass row sets
+that snapshot each row before advancing the cursor.
+
+|`Sql.Sets`
+|Command-set leases, including named (savepoint) sets.
+
+|`Sql.Payloads`
+|Owned, replayable BLOB/CLOB snapshots (spilling above the memory
+budget), independent readers, and JSON/XML document snapshots. Only
+this unit knows bytes and files.
+
+|`Sql.Observability`
+|Opt-in observation. Wraps the ordinary types by
+containment; a plain consumer links no observer code. Contract
+revision is `SqlObservabilityContractRevision() = 1`.
+|===
+
+Dependency direction is inward: a driver unit depends on `Sql.Types`,
+`Sql.Driver` and the public client surface, never the reverse.
+
+== Public surface and ownership
+
+[cols="2,3",options="header"]
+|===
+|Type |Responsibility
+
+|`TSqlCommands`
+|Abstract base of pool, connection, transaction and test doubles.
+`Prepare`, `PrepareBatch`, `CreateCommandSet` (unnamed, named, and
+named with an explicit operation), plus one-shot `Exec` / `Query`.
+
+|`TSqlPreparedStatement`
+|Common base of ordinary and batch statements. Holds the originating
+owner, SQL, the marker pattern captured at prepare time, and the
+current bindings. Implements every typed `Bind` overload once.
+
+|`TSqlStatement`
+|One execution at a time: `Exec` returns one `TSqlCommandResult`,
+`Query` returns one `TSqlRowSet`. Bindings survive an execution so
+the statement can be rebound and re-run.
+
+|`TBatchStatement`
+|Adds an ordered queue of immutable binding snapshots.
+`AddBatch` snapshots and clears the current bindings without I/O.
+`Exec` returns one result per queued entry, in order.
+
+|`TSqlCommandSet`
+|Collects prepared executions from one owner. One `Exec` runs them
+on one session inside one transaction boundary and returns one result
+per `Add`. Single-use: the first `Exec` seals it. `Outcome`
+(`TSqlCommandSetOutcome`) records who owns the commit decision.
+
+|`TSqlRowSet`
+|Iterable, single-pass container of `TSqlRow` with projection
+metadata available before the first fetch. Explicit `Close`
+(also exposed through `ICloseable`).
+
+|`TSqlRow`
+|Immutable row. Zero-based ordinal access, exact-label named access
+(first duplicate wins), and iteration over its `TSqlValue` cells in
+projection order. A retained row owns its data and shares immutable
+column metadata, so it stays readable after the set closes and the
+session is reused.
+
+|`TSqlValue`
+|Record for one cell, including the Missing and SQL NULL states.
+Typed `Read…` methods (scalar and array forms) and strict `As…`
+accessors. See <<Values and reads>>.
+
+|`TSqlConnection` / `TSqlTransaction`
+|Concrete `TSqlCommands` subclasses. A connection is one exclusive
+checkout (pooled or direct). A transaction additionally carries the
+right to commit or roll back; the two lifetimes differ.
+
+|`TSqlPool`
+|Shareable `TSqlCommands`. Owns capacity, admission, reset and idle
+sessions. One pool uses one connector and one authentication
+identity.
+
+|`TSqlConnector`
+|Injected driver factory. `Open(Op)` returns a fresh
+`TSqlDriverSession`. Explicit injection allows two pools with
+different credentials and lets tests supply a scripted fake through
+the same path as a production driver.
+|===
+
+All public handles use Blaise ARC ownership. Explicit `Close` sets
+the *database* lifetime (returning or retiring the session); ARC sets
+the *memory* lifetime. Destruction is best-effort and never raises.
+
+=== Indexing rule
+
+All Blaise SQL indexes are zero-based: for a count of N, valid
+indexes satisfy `0 <= I < N`. This covers column ordinals and
+metadata, positional binds, argument and value arrays, batch
+entries, command-set results and reported failure indexes. An empty
+collection has no valid index. Drivers translate to native SQL or
+protocol numbering at the backend boundary (for example PostgreSQL
+`$1` is Blaise slot 0).
+
+== Statements, batches and command sets
+
+=== Ordinary statements
+
+`Prepare` captures the owner's current `NamedVariablePattern` and
+needs no idle pool slot; server-side preparation and dialect
+diagnostics can therefore happen at first execution. A pool-created
+statement checks out one session per execution; a connection-created
+statement uses its checkout generation; a transaction-created
+statement expires with its transaction. A returned row set owns its
+execution independently of the statement's ARC lifetime.
+
+=== Batches
+
+`AddBatch` performs no I/O. `Batch.Exec`:
+
+. raises a binding error if the caller has started binding another
+  entry that was never added;
+. validates *all* queued entries before sending the first, so a
+  preflight failure submits nothing and preserves the queue;
+. dispatches a non-empty queue to the driver's optional batch hook,
+  falling back to ordered scalar executions with identical per-entry
+  results;
+. consumes the queue once submitted, even on failure or
+  cancellation — the library never replays submitted entries;
+. returns one `TSqlCommandResult` per entry in insertion order
+  (as a `TSqlCommandResultArray`, i.e. `array of TSqlCommandResult`), or
+  raises without a partial list, reporting the zero-based failing
+  entry and the acknowledged count where known.
+
+An empty batch returns an empty array without I/O, on first use
+and after consumption. In standalone autocommit each completed chunk
+commits as one statement; wrap the batch in a transaction for
+atomicity.
+
+=== Transactional command sets
+
+A set snapshots each added statement's SQL, bindings and captured
+pattern, so rebinding the source afterwards cannot change the set.
+Adding requires the same owner as the set. Execution validates every
+entry before the first user write, then runs the snapshots in order
+on one reserved session:
+
+[cols="1,2",options="header"]
+|===
+|Owner |Boundary
+
+|Pool |Acquire one checkout, begin once, execute, commit once, release.
+|Connection |Begin one transaction on the existing checkout.
+|Transaction |Join the caller's transaction; the caller keeps the
+commit decision and a successful set stays invisible to other
+sessions until the caller commits.
+|===
+
+Result mapping is one entry per `Add`. A captured batch folds its
+inner results into its single position (sum when all counts are
+known, otherwise an unknown count; zero for an empty batch). On the
+first failure the set stops and reports the zero-based command index
+and, for a batch, the zero-based inner entry index where known.
+
+`Outcome` is `scoPending` until the set finishes or is abandoned,
+then `scoCommitted`, `scoNotCommitted`, `scoUnknown` (commit
+acknowledgement lost) or `scoCallerOwned` (joined transaction). The
+terminal value is published before returning or raising — including
+on `EFiberCancelled` — and stays readable after `Close`.
+
+==== Named sets and savepoints
+
+`CreateCommandSet(Name)` establishes the named savepoint *before the
+factory returns*, so caller work done earlier is outside the rollback
+boundary. On a recoverable failure the library rolls back to the
+savepoint, releases it where the backend supports release, and
+propagates the original error, leaving the caller transaction usable
+for further work and its own commit. If the engine has aborted the
+transaction or rollback-to itself fails, the transaction is marked
+rollback-required or unusable and full rollback stays with its owner.
+
+For a pool or connection owner a named set begins a private
+transaction at creation; success completes the scope and commits,
+failure rolls back to the savepoint and completes the now-empty
+private transaction before the checkout is released.
+
+== Transactions
+
+Only the transaction and command-set APIs issue transaction-control
+SQL. Every public entry point classifies caller SQL in the active
+dialect first and rejects transaction or savepoint control, including
+dialect aliases, before submission. Driver-generated control uses
+dedicated session hooks.
+
+`TSqlTransaction` supports explicit `Commit(Op)` / `Rollback(Op)`.
+`Close` on an unfinished transaction performs bounded rollback;
+after a terminal outcome it is harmless. The core recognises active,
+rollback-required, committed, rolled-back and outcome-unknown
+states. The parent connection rejects commands while its transaction
+is active, and a second active cursor on one checkout is rejected.
+After a command error the driver reports whether the transaction can
+continue; when that cannot be established, only cleanup is permitted.
+Losing the commit acknowledgement yields an unknown outcome and
+retires the session, even if discarding it succeeds.
+
+== Placeholders and native SQL
+
+`TSqlNamedVariablePattern` is `ColonPrefix` (default, `:name`),
+`AtPrefix` (`@name`) or `Mustash` (`{{name}}`). Callers always pass
+the *bare* name to `Bind` / `SqlParam`. Names are ASCII identifiers,
+matched case-sensitively; missing or extra names are binding errors,
+as are duplicate names in a one-shot parameter array. Rebinding a
+prepared slot replaces its value; repeating a marker in SQL reuses
+one slot.
+
+The property lives on the checkout (`TSqlConnection` is read/write;
+a pool seeds every checkout from `TSqlPoolOptions`). A transaction
+captures the pattern at begin, one-shot calls at entry, and each
+prepare at preparation time — so one command set can legitimately
+contain two spellings from two prepares.
+
+A driver lexes the SQL into literal spans plus parameter occurrences
+and renders transport slots (PostgreSQL `$n`, `?` elsewhere). Quoted
+text, comments and dialect operators (`@>`, `@@ROWCOUNT`, casts,
+dollar-quoted bodies) are never markers. Translation is cached by
+SQL text, driver, lexical mode and pattern. Textual search-and-replace
+cannot implement this contract.
+
+Drivers may expose native-marker SQL through a guarded capability
+handle acquired from a connection or transaction (PostgreSQL:
+`PgNativeCommands`, see the pgsql design). Native paths bypass all
+three patterns but keep generation, busy, transaction and
+cancellation checks.
+
+[[values-and-reads]]
+== Values and reads
+
+`TSqlValue` is a tagged record. Constructors (`SqlInt64`, `SqlText`,
+`SqlBool`, `SqlDecimal`, `SqlNull`, …) build bind values; Missing is
+a lookup result only and binding it raises. SQL NULL carries an
+optional type hint for servers that cannot infer a null's type.
+Empty string, empty binary and NULL are distinct. Binary data owns
+its storage; drivers copy inputs retained beyond the call.
+
+Read contract, identical on a cell and on a row (each row reader
+selects the cell once and delegates):
+
+[cols="2,1,3",options="header"]
+|===
+|Lookup result |`Has` |`Read…(out V)`
+
+|Missing column |False |Returns False, `V` set to the type's zero.
+|Present SQL NULL |True |Returns False, `V` set to the type's zero.
+|Present compatible value (including zero) |True |Returns True, exact value.
+|Present incompatible value |True |Raises a conversion error.
+|===
+
+UUID is a first-class scalar kind (`skUuid`, `TUuid`, `SqlUuid`):
+it binds by name (`Bind(Name, U)`) and by zero-based position
+(`Bind(Position, U)`), and reads via `TSqlValue.ReadUuid(out U)`,
+`TSqlRow.ReadUuid(Index/Name, out U)` and the array forms.
+
+Strict `As…` accessors raise on Missing and NULL. A present column
+whose type the driver cannot identify reports `skUnknown`; `Exists`
+still distinguishes it from Missing.
+
+=== Arrays
+
+One array bind supplies one SQL value to one logical parameter,
+addressed by bare name or by zero-based position among distinct
+markers. Typed arrays (string, Boolean, Int64, UInt64, Float64,
+decimal, UUID and the temporal types) map to `skArray` with an
+element kind; `SqlArray` builds the same value for one-shot or
+native calls, and `SqlNullArray(ElementKind)` binds a typed null
+array. An empty array is present and distinct from NULL. Array
+reads return an independently mutable dynamic array; NULL elements
+or shapes the typed array cannot preserve raise unless a
+driver-specific value is used. Each driver decides per context
+whether to bind a native array, rewrite the SQL, or raise an
+unsupported-feature error before execution.
+
+=== Temporal values
+
+`TDate` (`skDate`), `TTime` (`skTime`), `TDateTime` (`skDateTime`),
+`TInstant` (`skInstant`, with an optional original offset recorded —
+never re-applied) and `TDuration` (`skDuration`, fixed nanoseconds)
+follow the DateUtils records. Calendar and clock fields are validated
+on bind; a zero value (midnight, epoch, zero duration) is a
+successful read. Converting civil time to an instant is always an
+explicit caller decision.
+
+=== Streams, JSON and XML
+
+`Bind(Name, IInputStream)` snapshots binary bytes and
+`BindTextStream(Name, IInputStream)` snapshots validated UTF-8 text,
+in both cases from the current position through EOF, leaving the
+source open. A failed snapshot leaves the prior binding intact.
+Reads return independent streams/readers over owned (possibly
+spilled) storage. JSON binds snapshot a `TJSONObject` and reads
+require an object root; XML binds snapshot a single-root
+`TXMLDocument` and reads require one document element. Successful
+document reads hand the caller an independently mutable tree.
+
+== Driver contract
+
+[source,pascal]
+----
+TSqlDriverCursor = class
+  function ColumnCount: Int; virtual; abstract;
+  function Column(AIndex: Int): TSqlColumn; virtual; abstract;
+  function Fetch(const AOp: TSqlOperation): Boolean; virtual; abstract;
+  function Value(AIndex: Int): TSqlValue; virtual; abstract;
+  procedure Finish(const AOp: TSqlOperation); virtual; abstract;
+end;
+
+TSqlDriverSession = class
+  function BindCommand(const ASql: string;
+    APattern: TSqlNamedVariablePattern;
+    const ABindings: array of TSqlBinding): TSqlBoundCommand; virtual; abstract;
+  function Exec(const ACmd: TSqlBoundCommand;
+    const AOp: TSqlOperation): TSqlCommandResult; virtual; abstract;
+  function OpenCursor(const ACmd: TSqlBoundCommand;
+    const AOp: TSqlOperation): TSqlDriverCursor; virtual; abstract;
+  procedure CheckTransactional(const ACmd: TSqlBoundCommand;
+    const AOp: TSqlOperation); virtual; abstract;
+  procedure BeginTx(const AOptions: TSqlTxOptions; const AOp: TSqlOperation);
+    virtual; abstract;
+  procedure CreateSavepoint(const AName: string; const AOp: TSqlOperation);
+    virtual; abstract;
+  procedure RollbackToSavepoint(const AName: string; const AOp: TSqlOperation);
+    virtual; abstract;
+  procedure ReleaseSavepoint(const AName: string; const AOp: TSqlOperation);
+    virtual; abstract;
+  procedure Commit(const AOp: TSqlOperation); virtual; abstract;
+  procedure Rollback(const AOp: TSqlOperation); virtual; abstract;
+  procedure ResetForReuse(const AOp: TSqlOperation); virtual; abstract;
+  procedure Discard; virtual; abstract;
+end;
+
+TSqlConnector = class
+  function Open(const AOp: TSqlOperation): TSqlDriverSession; virtual; abstract;
+end;
+----
+
+The connector is immutable and safe to share; its concrete
+constructor takes typed transport, authentication and TLS settings.
+No global registration exists.
+
+At EOF the row-set wrapper calls `Finish` before reporting success,
+so late errors stay observable; early close gives `Finish` a bounded
+cleanup deadline and discards the session on failure. `ResetForReuse`
+must restore the pool's configured baseline (transaction state,
+session settings, prepared-handle validity) or signal discard.
+Optional operations (COPY, procedure results, …) are exposed through
+guard-checked capability handles minted from the lease guard: a
+handle retained past checkout close raises instead of touching the
+next borrower's session.
+
+The optional batch hook receives typed snapshots for a whole queue.
+Returning "not applicable" must happen before anything is sent; a
+post-send failure raises with no fallback and no replay.
+
+== Pooling, threading and failure
+
+* The pool is the only object intended for simultaneous use; every
+  other handle has one logical owner. A shared fibre parks on pool
+  capacity and socket readiness; concurrency is opt-in by submitting
+  a whole operation to an `IExecutor`.
+* Admission reserves a slot under the pool mutex; connect, reset and
+  retire run outside it. Cancellation racing a handoff either removes
+  the waiter or returns its slot exactly once. Closing the pool stops
+  admission, wakes waiters, and lets outstanding leases retire on
+  return; quarantined sessions count against capacity until retired.
+* A live row set retains its lease; closing a parent with a live
+  child revokes access and retires the session, and surviving
+  children see a closed-handle error. A stale alias can never operate
+  on a later checkout generation.
+* Cancellation preserves the delivered-once `EFiberCancelled`,
+  distinguished from deadline expiry, with bounded `NonCancellable`
+  cleanup for rollback, draining and handoff. A late cancel never
+  targets the next borrower's operation.
+* Failures raise `ESqlError` (or a typed subclass) carrying driver,
+  operation, SQLSTATE when supplied, native code and connection
+  disposition. Binding/conversion errors, busy or closed handles,
+  unsupported features and deadline expiry are distinct. The core
+  never automatically replays a command once delivery was possible.
+
+== Observability
+
+`Sql.Observability` adds opt-in observation without changing the
+ordinary factories, types or layouts. `SqlConnectObserved` and
+`SqlCreateObservedPool` require a non-nil `TSqlObserver` and retain
+it for the attached lifetime; observed checkouts, statements,
+transactions, command sets and row sets inherit it. Callbacks are
+isolated: a throwing observer cannot break the SQL operation (the
+unit ships `TSqlRecordingObserver` and `TSqlThrowingObserver` test
+doubles that prove the pairing and isolation).
+
+== Status
+
+The application API above is frozen as exercised against PostgreSQL
+by `blaise-sql-pgsql`. The driver-author session and cursor
+contracts remain provisional pending a second real driver. See
+link:userguide.adoc[the user guide] for worked usage.
+

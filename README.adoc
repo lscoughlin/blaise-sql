@@ -1,6 +1,11 @@
 = blaise-sql
 
-Driver-neutral SQL library for Blaise (core contract scaffold, card K0).
+Driver-neutral SQL library for Blaise.
+
+* link:docs/design.adoc[Design] — architecture, ownership, values,
+  driver contract, pooling and failure rules.
+* link:docs/userguide.adoc[User guide] — connecting, statements,
+  rows, transactions, batches, command sets and testing.
 
 == Units
 
@@ -20,11 +25,14 @@ Driver-neutral SQL library for Blaise (core contract scaffold, card K0).
 
 == Status
 
-K0 publishes signatures and the K0-owned seams (pattern plumbing, guard,
-owner identity, snapshots, capability base, error vocabulary). Every stub
-body raises `ESqlNotImplemented` until its owning card lands: V1/V2 (value
-and payload bodies), R1/R2 (rows and row sets), S1/S2 (bindings, batches),
-X1 (direct execution), T1 (transactions), P1 (pool), C1/C2 (command sets).
+Implemented and exercised against PostgreSQL by `blaise-sql-pgsql`
+(values and payloads, rows and row sets, bindings and batches, direct
+execution, transactions, pool, command sets, plus opt-in observability
+in `Sql.Observability`). The application API is frozen as tested; the
+driver-author session and cursor contracts stay provisional pending a
+second real driver. Also implemented-only units behind the public
+surface: `Sql.Leases`, `Sql.Rows`, `Sql.RowSets`, `Sql.Sets`,
+`Sql.Payloads`.
 
 == Verification
 

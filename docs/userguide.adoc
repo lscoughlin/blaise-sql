@@ -1,0 +1,404 @@
+= blaise-sql — user guide
+:toc:
+:toclevels: 3
+
+How to use the driver-neutral SQL library from application code.
+Everything below works with any connector, including the scripted
+test fake, and never names a concrete driver: your program links a
+driver package, and after that one step every example in this guide
+is identical. Driver-specific construction and capabilities are
+covered in that driver's own guide.
+
+== Build and install
+
+`blaise-sql` is a PasBuild library (`project.xml`, Blaise compiler).
+Install the core first, then the driver package you use, then your
+application:
+
+[source,sh]
+----
+# in the blaise-sql checkout, then in the driver's checkout
+"$PB" install --compiler "$BLAISE"
+"$PB" compile -p release --compiler "$BLAISE"
+"$PB" test --compiler "$BLAISE"
+----
+
+Use `--no-incremental` for gate evidence and run both `-p debug` and
+`-p release` where the driver requires it. Application units import
+`Sql.Client`, `Sql.Pool`, `Sql.Types` and `Sql.Config`, plus the one
+driver unit your program links. Never import `Sql.Core` from
+application code.
+
+== Connect
+
+A connector (`TSqlConnector`) is an injected, immutable driver
+factory. How you obtain one is the only driver-specific step in a
+program, and the configuration section at the end of this guide
+removes even that: a config file or a map builds pools without your
+code ever constructing a connector. If you do hold a connector, two
+ways to get a `TSqlCommands` to write routines against:
+
+[source,pascal]
+----
+// Direct connection (one session, yours to close)
+// Connector: TSqlConnector — from the driver package you link,
+// or from the configuration section below.
+DB := SqlConnect(Connector, SqlNoDeadline());
+
+// Pool (shareable, bounded; the object meant for concurrent use)
+Options := SqlDefaultPoolOptions();
+Options.MaxSessions := 8;
+Pool := TSqlPool.Create(Connector, Options);
+----
+
+Write routines against the base type so the same code accepts a
+pool, a connection or a transaction:
+
+[source,pascal]
+----
+procedure PrintOrders(const DB: TSqlCommands; CustomerId: Int64);
+var
+  Stmt: TSqlStatement;
+  Rows: TSqlRowSet;
+  Row: TSqlRow;
+  Total: TDecimal;
+begin
+  Stmt := DB.Prepare(
+    'select id, total from orders where customer_id = :customer order by id');
+  try
+    Stmt.Bind('customer', CustomerId);
+    Rows := Stmt.Query();
+    try
+      for Row in Rows do
+      begin
+        if Row.ReadDecimal('total', Total) then
+          WriteLn(Row[0].AsInt64(), ' ', Total.ToString());
+        Row.Free();
+      end;
+    finally
+      Rows.Close();
+    end;
+  finally
+    Stmt.Free();
+  end;
+end;
+----
+
+`SqlNoDeadline()` is the parameterless operation policy. Pass an
+explicit `TSqlOperation` (an absolute deadline) to `Query(Op)`,
+`Exec(Op)`, `Pool.Acquire(Op)` and friends when the work must finish
+by a point in time; one deadline spans acquisition, execution and,
+for a query, the fetches.
+
+== Prepare, bind, execute
+
+* `Prepare(Sql)` returns a reusable `TSqlStatement`. Bind by bare
+  marker name — `Stmt.Bind('customer', Id)` for `:customer` — or by
+  zero-based position among distinct markers. Rebinding a name
+  replaces its value; bindings survive `Exec`/`Query`, so rebind and
+  re-run the same statement.
+* Every Blaise type has a typed overload: integers, `Boolean`,
+  `Float64`, `string`, `array of Byte`, `TDecimal`, `TUuid`, dates
+  and times (below), streams, JSON and XML. `SqlNull(...)` binds an
+  intentional SQL NULL; binding a Missing value raises.
+* UUIDs bind by name or by zero-based position and read back the
+  same way: `Stmt.Bind('id', U)`, `Stmt.Bind(0, U)`,
+  `Row.ReadUuid(0, U)`, `Row.ReadUuid('id', U)` and
+  `Row[0].ReadUuid(U)` / `Row.GetItem('id').ReadUuid(U)` all use
+  `TUuid` (`Sql.Types` `SqlUuid`, kind `skUuid`). `ReadUuid` returns
+  False and clears the output on Missing/SQL NULL and raises on an
+  incompatible kind. Typed UUID arrays use the `array of TUuid`
+  overloads and `ReadUuid(..., TUuidArray)`.
+* `Stmt.Exec()` runs a non-row-producing command and returns a
+  `TSqlCommandResult` (`HasRowsAffected` distinguishes a known zero
+  from an unknown count). `Stmt.Query()` returns rows, including for
+  DML with a `RETURNING` clause. Mixing them up is a result-shape
+  error, reported without corrupting the session.
+* One-shot form, no prepare: `DB.Exec(Sql, Params, Op)` /
+  `DB.Query(Sql, Params, Op)` with a `TSqlParam` array you build with
+  `SetLength` and per-element assignment. Do not pass inline record
+  arrays (see the driver guides for the toolchain note).
+
+Changing the placeholder spelling: set
+`Conn.NamedVariablePattern := AtPrefix;` (or `Mustash`) on a checkout,
+or `Options.NamedVariablePattern` on a pool, *before* preparing.
+Each prepare captures the spelling in force at that moment.
+
+== Reading rows
+
+Rows are immutable and zero-based:
+
+[source,pascal]
+----
+for Row in Rows do
+begin
+  Id := Row[0].AsInt64();                    // strict: raises on NULL/Missing
+  if Row.ReadDecimal('total', Total) then   // False on NULL/Missing
+    WriteLn(Total.ToString());
+  if Row.ReadString(0, Labels) then         // array overload, same name
+    WriteLn(Labels[0]);
+  for Value in Row do                       // every cell, in order
+    if Value.IsNull then
+      WriteLn(Value.Ordinal, ' ', Value.Name);
+  Row.Free();
+end;
+----
+
+Rules that matter:
+
+* `Rows.Columns` / `Rows.ColumnCount` are valid before the first
+  fetch, even for an empty result. `Row.ColumnCount`, `Row.Columns`
+  and `Row.Names` mirror them per row.
+* A row set is single-pass: iterating it twice raises. `Close` is
+  idempotent; closing early abandons unread output safely. Code that
+  needs proof the command succeeded should consume the result to
+  completion, because a late fetch error surfaces on the final
+  `MoveNext`.
+* A retained `Row` (and any cell taken from it) stays readable after
+  `Rows.Close()` and after the connection is reused. Rows you keep
+  are yours to `Free`; rows you drop are not freed by the enumerator.
+* Named lookup is exact and returns the first of duplicate labels;
+  use ordinals (or SQL aliases) for the rest. `Row.Has(Name)` is
+  exactly `Row.GetItem(Name).Exists`.
+
+== Transactions
+
+[source,pascal]
+----
+Conn := Pool.Acquire(Op);
+try
+  Tx := Conn.BeginTransaction(SqlDefaultTxOptions(), Op);
+  try
+    Tx.Exec('update orders set shipped = :flag where id = :id', Params, Op);
+    PrintOrders(Tx, CustomerId);   // same routine, now transactional
+    Tx.Commit(Op);
+  finally
+    Tx.Close();                    // bounded rollback if unfinished
+  end;
+finally
+  Conn.Close();                    // returns or retires the session
+end;
+----
+
+Pass explicit `TSqlTxOptions` for isolation / read-only instead of
+`SqlDefaultTxOptions()`. An unsupported requested guarantee is
+rejected before any user SQL runs. Do not issue `BEGIN`, `COMMIT` or
+savepoint SQL yourself — caller SQL is classified and transaction
+control is rejected on every path; use this API (and command sets)
+instead. If `Commit` loses its acknowledgement the outcome is
+unknown: the exception says so and the session is retired — do not
+retry blindly.
+
+== Batches: many rows, one statement shape
+
+[source,pascal]
+----
+Batch := DB.PrepareBatch('update orders set total = :total where id = :id');
+Batch.Bind('id', FirstId);  Batch.Bind('total', FirstTotal);  Batch.AddBatch();
+Batch.Bind('id', SecondId); Batch.Bind('total', SecondTotal); Batch.AddBatch();
+Results := Batch.Exec();   // Results[0], Results[1] — one per AddBatch, in order
+----
+
+* `AddBatch` snapshots the current bindings and clears them; it does
+  no I/O. Finish binding an entry before `Exec`, or `Exec` raises.
+* `Exec` checks every entry before sending anything. On failure it
+  reports the zero-based failing entry; the submitted queue is
+  consumed either way, so queue fresh entries for a retry — nothing
+  is replayed for you automatically.
+* An empty batch returns an empty array (`Length(Results) = 0`)
+  with no I/O. Results are `TSqlCommandResultArray`
+  (`array of TSqlCommandResult`): index with `Results[I]`, count
+  with `Length(Results)`, and do not `Free` them — ARC owns them.
+* For atomicity run the batch on a transaction (`Tx.PrepareBatch`);
+  in autocommit, earlier chunks may already have committed when a
+  later chunk fails. A driver may rewrite eligible
+  INSERT/UPDATE/DELETE batches into a bulk execution; ineligible
+  SQL keeps identical per-entry results via scalar executions
+  (see the driver's guide for its eligibility rules).
+
+== Command sets: different statements, one commit
+
+[source,pascal]
+----
+Commands := DB.CreateCommandSet();
+Ship := DB.Prepare('update orders set shipped = :flag where id = :id');
+Ship.Bind('flag', True); Ship.Bind('id', OrderId);
+Commands.Add(Ship);
+Audit := DB.Prepare(
+  'insert into order_audit (order_id, event_name) values (:id, :event)');
+Audit.Bind('id', OrderId); Audit.Bind('event', 'shipped');
+Commands.Add(Audit);
+Results := Commands.Exec();  // Results[0] = update, Results[1] = insert
+----
+
+The set snapshots each statement as added (rebinding afterwards is
+safe and does not affect the set), validates everything before the
+first write, and runs it all on one session. A set is single-use.
+
+Named sets give savepoint recovery inside a caller transaction:
+
+[source,pascal]
+----
+Commands := Tx.CreateCommandSet('ship_order', Op);
+try
+  Commands.Add(Ship);
+  Commands.Add(Audit);
+  Results := Commands.Exec(Op);
+finally
+  Commands.Close();
+end;
+----
+
+If `Audit` fails recoverably, only the set's work is rolled back (to
+`ship_order`); work done on `Tx` before creating the set survives,
+and `Tx` stays usable. Check `Commands.Outcome` after a failure to
+learn whether the set committed, did not commit, is caller-owned, or
+is unknown.
+
+== Arrays, temporal values, large and structured values
+
+*Arrays.* One array is one parameter. Bind `TStringArray`,
+`TInt64Array`, `TDecimalArray`, … by name or position; read with the
+same-named reader and an array output variable. An empty array is a
+real value, distinct from SQL NULL (`SqlNullArray(ElementKind)`).
+Driver support varies by context — a driver may bind native
+arrays, rewrite the SQL, or raise before execution rather than
+approximating a context it cannot honour.
+
+[source,pascal]
+----
+Stmt := DB.Prepare('select :labels::text[] as labels');
+Stmt.Bind(0, ['a', 'b', 'c']);        // or Bind('labels', ...)
+----
+
+*Temporal.* Bind `TDate`, `TTime`, `TDateTime`, `TInstant` (with an
+optional original offset) and `TDuration` directly; read with
+`ReadDate` / `ReadTime` / `ReadDateTime` / `ReadInstant` /
+`ReadDuration`, and `ReadOriginalOffset` for offset metadata. Zero
+values read as success — only NULL/Missing return False.
+
+*Streams and documents.* `Bind(Name, Stream)` snapshots binary data;
+`BindTextStream(Name, Stream)` snapshots UTF-8 text. Both consume
+the stream to EOF and leave it open. Read back with `ReadStream` /
+`ReadTextStream` (independent readers; close them when done), and
+bind/read JSON with `TJSONObject` and XML with `TXMLDocument`
+(object root / single root element required). Mutating the original
+after binding never changes a queued value.
+
+== Errors and lifetime checklist
+
+* `ESqlError` subclasses distinguish binding/conversion mistakes,
+  busy or closed handles, unsupported features, deadline expiry and
+  server errors (SQLSTATE preserved where supplied). A handle used
+  after its owner closed raises instead of touching a reused session.
+* Never use a statement, batch, set or native handle after its
+  connection/transaction closed. Row sets and retained rows are the
+  exception: they own what they need.
+* A session that cannot be drained and reset safely is discarded by
+  the pool, not reused. Pool exhaustion parks the caller until a
+  session frees, the deadline expires, or the pool closes.
+* Cancellation raises `EFiberCancelled` (not a timeout error);
+  already-submitted work may have run.
+
+== Observability (opt-in)
+
+Use `SqlConnectObserved(Connector, Observer, Op)` or
+`SqlCreateObservedPool(Connector, Options, Observer)` from
+`Sql.Observability` to receive started/finished, cursor and
+pool-state callbacks. The ordinary factories above are unchanged and
+link no observer code. Observers must not rely on being able to
+break an operation: callback exceptions are isolated.
+
+== Testing your own code
+
+Inject a scripted connector (the same `TSqlConnector` seam as a real
+driver; the test fake lives in `Sql.Test.Driver` in the core test
+tree) to assert which SQL ran on which session, inject failures
+before send, after execution, during fetch and around commit, and to
+exercise cancellation without a database. Keep live-database tests
+in the driver repository's integration lanes.
+
+== Configuration: file or map, no driver in your code (Sql.Config)
+
+This is the recommended way to connect. Each driver registers a
+factory under a type name when its unit is linked (registration
+runs in the driver's initialization section). Your code names only
+that type *string* — in a file or in a map — and never a driver
+class, unit or connector. Swapping drivers means changing the
+`type` value and the driver unit you link, nothing else.
+
+=== From a config file
+
+One `[datasource.<name>]` table per datasource:
+
+[source,toml]
+----
+[datasource.primary_db]
+type = "<type name the linked driver registered>"
+host = "db.internal"
+port = 5432
+database = "app_prod"
+username = "app_user"
+password = "${DB_PASSWORD}"
+max_connections = 25
+----
+
+[source,pascal]
+----
+Config := SqlReadConfiguration('app.toml');
+try
+  Pool := SqlCreatePool(Config, 'primary_db');
+  // Pool: TSqlPool — Acquire, Prepare, Query as above.
+finally
+  Config.Free();   // pools do not retain the configuration
+end;
+----
+
+Keys other than `type`, `max_connections` and
+`named_variable_pattern` are driver keys: they live in the same
+section/map and are interpreted (and validated) by the driver that
+claims the section. A key that driver cannot honour raises, naming
+key and section.
+
+=== From a map, without any file
+
+A section *is* a `TPoolConfig` — a `TDictionary<string, string>`
+whose keys are exactly the file's keys. Build one directly and
+pass it straight through:
+
+[source,pascal]
+----
+Map := TPoolConfig.Create();
+try
+  Map.Add('type', '<type name the linked driver registered>');
+  Map.Add('host', 'db.internal');
+  Map.Add('database', 'app_prod');
+  Map.Add('username', 'app_user');
+  Map.Add('password', GetEnvironmentVariable('DB_PASSWORD'));
+  Map.Add('max_connections', '25');
+  Pool := SqlCreatePool(Map);
+finally
+  Map.Free();      // the pool does not retain the map
+end;
+----
+
+Either way, typed reads work directly on a map you hold:
+`Map['port']` reads `'5432'` as a string and
+`Map.GetInt('port', 5432)` reads it as an integer (raising on a
+present-but-invalid value, defaulting only when absent).
+
+=== Rules that apply to both forms
+
+* `max_connections` (integer >= 1) becomes the pool's
+  `MaxSessions` (default 10); `named_variable_pattern` is
+  `colon`, `at` or `mustash`.
+* In files, string values expand `${VAR}` from the environment at
+  read time; an unset variable raises naming the variable — never
+  a silent empty password — and no error or log prints an expanded
+  secret. TOML arrays or tables inside a section are rejected
+  (the map is flat).
+* An unknown `type` raises listing the types the drivers you
+  linked have registered, before any pool or connection exists.
+* Building a pool opens no sockets; hosts are contacted on the
+  first `Acquire`. The configuration or map can be freed as soon
+  as pools are built.
